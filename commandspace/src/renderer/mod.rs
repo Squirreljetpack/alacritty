@@ -196,13 +196,13 @@ impl Renderer {
         }
     }
 
-    /// Draw a string in a variable location. Used for printing the render timer, warnings and
-    /// errors.
-    pub fn draw_string(
+    /// Draw a string in a variable location with specified background alpha.
+    pub fn draw_string_with_alpha(
         &mut self,
         point: Point<usize>,
         fg: Rgb,
         bg: Rgb,
+        bg_alpha: f32,
         string_chars: impl Iterator<Item = char>,
         size_info: &SizeInfo,
         glyph_cache: &mut GlyphCache,
@@ -225,7 +225,7 @@ impl Renderer {
                 character,
                 extra: None,
                 flags,
-                bg_alpha: 1.0,
+                bg_alpha,
                 fg,
                 bg,
                 underline: fg,
@@ -233,6 +233,37 @@ impl Renderer {
         });
 
         self.draw_cells(size_info, glyph_cache, cells);
+    }
+
+    /// Draw proportional tab cells using the dedicated system tab font.
+    pub fn draw_tab_cells(
+        &mut self,
+        size_info: &SizeInfo,
+        glyph_cache: &mut GlyphCache,
+        cells: impl Iterator<Item = RenderableCell>,
+    ) {
+        match &mut self.text_renderer {
+            TextRendererProvider::Gles2(renderer) => {
+                renderer.draw_tab_cells(size_info, glyph_cache, cells)
+            },
+            TextRendererProvider::Glsl3(renderer) => {
+                renderer.draw_tab_cells(size_info, glyph_cache, cells)
+            },
+        }
+    }
+
+    /// Draw a string in a variable location. Used for printing the render timer, warnings and
+    /// errors.
+    pub fn draw_string(
+        &mut self,
+        point: Point<usize>,
+        fg: Rgb,
+        bg: Rgb,
+        string_chars: impl Iterator<Item = char>,
+        size_info: &SizeInfo,
+        glyph_cache: &mut GlyphCache,
+    ) {
+        self.draw_string_with_alpha(point, fg, bg, 1.0, string_chars, size_info, glyph_cache);
     }
 
     pub fn with_loader<F, T>(&mut self, func: F) -> T
@@ -344,7 +375,7 @@ impl Renderer {
                 size.padding_x() as i32,
                 size.padding_y() as i32,
                 size.width() as i32 - 2 * size.padding_x() as i32,
-                size.height() as i32 - 2 * size.padding_y() as i32,
+                size.height() as i32 - size.tab_bar_height() as i32 - 2 * size.padding_y() as i32,
             );
         }
     }
@@ -355,6 +386,32 @@ impl Renderer {
         match &self.text_renderer {
             TextRendererProvider::Gles2(renderer) => renderer.resize(size_info),
             TextRendererProvider::Glsl3(renderer) => renderer.resize(size_info),
+        }
+    }
+
+    /// Resize the renderer for tab bar rendering with 1:1 pixel scale.
+    pub fn resize_tab_bar(
+        &self,
+        width: f32,
+        window_height: f32,
+        tab_bar_height: f32,
+        y_offset: f32,
+    ) {
+        unsafe {
+            gl::Viewport(
+                0,
+                (window_height - tab_bar_height) as i32,
+                width as i32,
+                tab_bar_height as i32,
+            );
+        }
+        match &self.text_renderer {
+            TextRendererProvider::Gles2(renderer) => {
+                renderer.resize_tab_bar(width, tab_bar_height, y_offset)
+            },
+            TextRendererProvider::Glsl3(renderer) => {
+                renderer.resize_tab_bar(width, tab_bar_height, y_offset)
+            },
         }
     }
 }

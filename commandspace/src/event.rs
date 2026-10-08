@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cmp::min;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::ffi::OsStr;
@@ -414,7 +413,7 @@ impl ApplicationHandler for Processor {
                     let Some((_id, window_context)) = self.windows.iter_mut().next() else {
                         if matches!(
                             action,
-                            WindowAction::Toggle | WindowAction::Focus | WindowAction::Reinitialize
+                            WindowAction::Toggle | WindowAction::Focus | WindowAction::Reinitialize | WindowAction::CreateTab
                         ) {
                             self.proxy.send_event(Event::new(EventType::CreateWindow, None));
                         }
@@ -461,8 +460,9 @@ impl ApplicationHandler for Processor {
                                             > self.extra.lost_focus_ignore_duration
                                     }));
 
-                            if let Err(err) = window_context.replace_pty(self.proxy.clone()) {
-                                log::error!("Could not replace PTY: {err:?}");
+                            let is_visible = window_context.display.visible;
+                            if let Err(err) = window_context.reinitialize(is_visible) {
+                                log::error!("Could not reinitialize: {err:?}");
                             }
 
                             if show {
@@ -480,6 +480,20 @@ impl ApplicationHandler for Processor {
                         },
                         WindowAction::ToggleMaximized => {
                             window_context.display.window.toggle_maximized();
+                        },
+                        WindowAction::CreateTab => {
+                            if let Err(err) = window_context.create_tab() {
+                                log::error!("Could not create tab: {err:?}");
+                            }
+                            window_context.display.show();
+                        },
+                        WindowAction::CloseTab => {
+                            let should_close = window_context.close_active_tab();
+                            if should_close && !window_context.display.window.hold {
+                                let id = window_context.id();
+                                let window_context = self.windows.remove(&id).unwrap();
+                                self.scheduler.unschedule_window(window_context.id());
+                            }
                         },
                         WindowAction::Quit => {
                             self.scheduler.unschedule_window(window_context.id());
@@ -513,26 +527,61 @@ impl ApplicationHandler for Processor {
                 },
                 (EventType::Terminal(TerminalEvent::Wakeup), Some(window_id)) => {
                     if let Some(window_context) = self.windows.get_mut(window_id) {
+                        if let Some(tab_id) = event.tab_id {
+                            if let Some(tab) = window_context.tab_by_id_mut(tab_id) {
+                                tab.dirty = true;
+                            }
+                            if window_context.active_tab().id == tab_id {
+                                window_context.dirty = true;
+                                if window_context.display.window.has_frame {
+                                    window_context.display.window.request_redraw();
+                                }
+                            } else if window_context.tab_bar_visible() {
+                                window_context.dirty = true;
+                                if window_context.display.window.has_frame {
+                                    window_context.display.window.request_redraw();
+                                }
+                            }
+                        } else {
+                            window_context.dirty = true;
+                            if window_context.display.window.has_frame {
+                                window_context.display.window.request_redraw();
+                            }
+                        }
+                    }
+                },
+                (EventType::Terminal(TerminalEvent::Exit), Some(window_id)) => {
+                    if let Some(window_context) = self.windows.get_mut(window_id) {
+                        let should_close = if let Some(tab_id) = event.tab_id {
+                            window_context.close_tab_by_id(tab_id)
+                        } else {
+                            window_context.close_active_tab()
+                        };
+
+                        if should_close && !window_context.display.window.hold {
+                            let window_context = self.windows.remove(window_id).unwrap();
+                            self.scheduler.unschedule_window(window_context.id());
+                        }
+                    }
+                },
+                (EventType::Terminal(TerminalEvent::Title(title)), Some(window_id)) => {
+                    if let Some(window_context) = self.windows.get_mut(window_id) {
+                        if let Some(tab_id) = event.tab_id {
+                            if let Some(tab) = window_context.tab_by_id_mut(tab_id) {
+                                tab.title = title.clone();
+                                tab.dirty = true;
+                            }
+                        } else {
+                            window_context.active_tab_mut().title = title.clone();
+                        }
+                        if !window_context.active_tab().preserve_title {
+                            window_context.display.window.set_title(title);
+                        }
                         window_context.dirty = true;
                         if window_context.display.window.has_frame {
                             window_context.display.window.request_redraw();
                         }
                     }
-                },
-                (EventType::Terminal(TerminalEvent::Exit), Some(window_id)) => {
-                    // Remove the closed terminal.
-                    let window_context = match self.windows.entry(*window_id) {
-                        // Don't exit when terminal exits if user asked to hold the window.
-                        Entry::Occupied(window_context)
-                            if !window_context.get().display.window.hold =>
-                        {
-                            window_context.remove()
-                        },
-                        _ => return,
-                    };
-
-                    // Unschedule pending events.
-                    self.scheduler.unschedule_window(window_context.id());
                 },
 
                 // NOTE: This event bypasses batching to minimize input latency.
@@ -611,15 +660,26 @@ pub enum WinitEvent {
 #[derive(Debug, Clone)]
 pub struct Event {
     /// Limit event to a specific window.
-    window_id: Option<WindowId>,
+    pub window_id: Option<WindowId>,
+
+    /// Limit event to a specific tab.
+    pub tab_id: Option<usize>,
 
     /// Event payload.
-    payload: EventType,
+    pub payload: EventType,
 }
 
 impl Event {
     pub fn new<I: Into<Option<WindowId>>>(payload: EventType, window_id: I) -> Self {
-        Self { window_id: window_id.into(), payload }
+        Self { window_id: window_id.into(), tab_id: None, payload }
+    }
+
+    pub fn with_tab<I: Into<Option<WindowId>>>(
+        payload: EventType,
+        window_id: I,
+        tab_id: usize,
+    ) -> Self {
+        Self { window_id: window_id.into(), tab_id: Some(tab_id), payload }
     }
 }
 
@@ -643,6 +703,7 @@ pub enum EventType {
     SearchNext,
     Frame,
     Quit,
+    TabBarHide,
 }
 
 impl From<TerminalEvent> for EventType {
@@ -769,9 +830,35 @@ pub struct ActionContext<'a, N, T> {
     pub master_fd: RawFd,
     #[cfg(not(windows))]
     pub shell_pid: u32,
+    pub tab_op: &'a mut Option<crate::tab::TabOp>,
 }
 
 impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionContext<'a, N, T> {
+    #[inline]
+    fn create_tab(&mut self) {
+        *self.tab_op = Some(crate::tab::TabOp::Create);
+    }
+
+    #[inline]
+    fn close_tab(&mut self) {
+        *self.tab_op = Some(crate::tab::TabOp::Close);
+    }
+
+    #[inline]
+    fn select_next_tab(&mut self) {
+        *self.tab_op = Some(crate::tab::TabOp::SelectNext);
+    }
+
+    #[inline]
+    fn select_prev_tab(&mut self) {
+        *self.tab_op = Some(crate::tab::TabOp::SelectPrev);
+    }
+
+    #[inline]
+    fn select_tab(&mut self, index: usize) {
+        *self.tab_op = Some(crate::tab::TabOp::Select(index));
+    }
+
     #[inline]
     fn write_to_pty<B: Into<Cow<'static, [u8]>>>(&self, val: B) {
         self.notifier.notify(val);
@@ -1878,7 +1965,7 @@ impl Mouse {
         let col = self.x.saturating_sub(size.padding_x() as usize) / (size.cell_width() as usize);
         let col = min(Column(col), size.last_column());
 
-        let line = self.y.saturating_sub(size.padding_y() as usize) / (size.cell_height() as usize);
+        let line = self.y.saturating_sub(size.padding_y_top() as usize) / (size.cell_height() as usize);
         let line = min(line, size.bottommost_line().0 as usize);
 
         term::viewport_to_point(display_offset, Point::new(line, col))
@@ -2000,7 +2087,8 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 | EventType::CreateWindow
                 | EventType::Window(_)
                 | EventType::Frame
-                | EventType::Quit => (),
+                | EventType::Quit
+                | EventType::TabBarHide => (),
             },
             WinitEvent::WindowEvent(event) => {
                 match event {
@@ -2021,6 +2109,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
 
                         let font = self.ctx.config.font.clone();
                         display_update_pending.set_font(font.with_size(self.ctx.display.font_size));
+                        self.ctx.display.update_tab_font_size(self.ctx.config.tabs.font_size);
                     },
                     WindowEvent::SurfaceResized(size) => {
                         // Ignore resize events to zero in any dimension, to avoid issues with Winit
@@ -2181,21 +2270,22 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
 pub struct EventProxy {
     proxy: EventLoopProxy,
     window_id: WindowId,
+    pub tab_id: usize,
 }
 
 impl EventProxy {
-    pub fn new(proxy: EventLoopProxy, window_id: WindowId) -> Self {
-        Self { proxy, window_id }
+    pub fn new(proxy: EventLoopProxy, window_id: WindowId, tab_id: usize) -> Self {
+        Self { proxy, window_id, tab_id }
     }
 
     /// Send an event to the event loop.
     pub fn send_event(&self, event: EventType) {
-        self.proxy.send_event(Event::new(event, self.window_id));
+        self.proxy.send_event(Event::with_tab(event, self.window_id, self.tab_id));
     }
 }
 
 impl EventListener for EventProxy {
     fn send_event(&self, event: TerminalEvent) {
-        self.proxy.send_event(Event::new(event.into(), self.window_id));
+        self.proxy.send_event(Event::with_tab(event.into(), self.window_id, self.tab_id));
     }
 }

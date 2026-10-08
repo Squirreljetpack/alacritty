@@ -146,7 +146,7 @@ impl RenderLine {
 
         RenderRect::new(
             start_x + size.padding_x(),
-            y + size.padding_y(),
+            y + size.padding_y_top(),
             width,
             thickness,
             color,

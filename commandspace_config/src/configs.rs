@@ -67,6 +67,9 @@ pub struct AlacrittyConfig {
 
     /// Keyboard configuration.
     pub keyboard: Keyboard,
+
+    /// Tabs configuration.
+    pub tabs: super::tab::TabConfig,
 }
 
 impl AlacrittyConfig {
@@ -201,6 +204,7 @@ pub struct AlacrittyConfigGeneral {
     pub font: Font,
     pub debug: Debug,
     pub default_command: Option<Program>,
+    pub tabs: super::tab::TabConfig,
 }
 
 /// Alacritty settings which should be set manually in the alacritty.toml

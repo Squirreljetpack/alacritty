@@ -4,41 +4,38 @@ use std::error::Error;
 use std::fs::File;
 use std::io::Write;
 use std::mem;
-#[cfg(not(windows))]
-use std::os::unix::io::{AsRawFd, RawFd};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Instant;
 
 #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
 use glutin::platform::x11::X11GlConfigExt;
-use log::info;
 use serde_json as json;
-use winit::event::{Modifiers, WindowEvent};
+use winit::event::{ElementState, Modifiers, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::raw_window_handle::HasDisplayHandle;
 use winit::window::WindowId;
 
-use alacritty_terminal::event::Event as TerminalEvent;
-use alacritty_terminal::event_loop::{EventLoop as PtyEventLoop, Msg, Notifier};
+use alacritty_terminal::event::{Event as TerminalEvent, OnResize};
+use alacritty_terminal::event_loop::Notifier;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Direction;
-use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Term, TermMode};
-use alacritty_terminal::tty;
+
+use std::time::{Duration, Instant};
 
 use crate::cli::WindowOptions;
 use crate::clipboard::Clipboard;
 use crate::config::AlacrittyConfig;
 use crate::display::Display;
+use crate::display::SizeInfo;
 use crate::display::window::Window;
 use crate::event::{
-    ActionContext, Event, EventLoopProxy, EventProxy, InlineSearchState, Mouse, SearchState,
-    TouchPurpose, WinitEvent,
+    ActionContext, Event, EventLoopProxy, EventProxy, EventType, SearchState, TouchPurpose,
+    WinitEvent,
 };
 use crate::message_bar::MessageBuffer;
-use crate::scheduler::Scheduler;
+use crate::scheduler::{Scheduler, TimerId, Topic};
+use crate::tab::{Tab, TabId, TabOp, TabRect};
 use crate::{input, renderer};
 
 /// Event context for one individual Alacritty window.
@@ -47,24 +44,21 @@ pub struct WindowContext {
     pub display: Display,
     pub dirty: bool,
     event_queue: Vec<WinitEvent>,
-    terminal: Arc<FairMutex<Term<EventProxy>>>,
-    cursor_blink_timed_out: bool,
-    prev_bell_cmd: Option<Instant>,
+    pub tabs: Vec<Tab>,
+    pub active_tab_index: usize,
+    pub next_tab_id: usize,
+    pub tab_rects: Vec<TabRect>,
+    pub hovered_tab: Option<usize>,
+    pub hovered_close: Option<usize>,
+    pub tab_bar_hovered: bool,
+    pub tab_bar_visible_until: Option<Instant>,
+    pub proxy: EventLoopProxy,
     modifiers: Modifiers,
-    inline_search_state: InlineSearchState,
-    search_state: SearchState,
-    notifier: Notifier,
-    mouse: Mouse,
     touch: TouchPurpose,
     occluded: bool,
-    preserve_title: bool,
-    #[cfg(not(windows))]
-    master_fd: RawFd,
-    #[cfg(not(windows))]
-    shell_pid: u32,
     config: Rc<AlacrittyConfig>,
 }
-// note that we use the default value for window_identity so options param can be regarded as noop
+
 impl WindowContext {
     /// Create initial window context that does bootstrapping the graphics API we're going to use.
     pub fn initial(
@@ -151,151 +145,291 @@ impl WindowContext {
     fn new(
         display: Display,
         config: Rc<AlacrittyConfig>,
-        options: WindowOptions,
+        _options: WindowOptions,
         proxy: EventLoopProxy,
     ) -> Result<Self, Box<dyn Error>> {
-        let mut pty_config = config.pty_config();
-        options.terminal_options.override_pty_config(&mut pty_config);
-
-        let preserve_title = false;
-
-        info!(
-            "PTY dimensions: {:?} x {:?}",
-            display.size_info.screen_lines(),
-            display.size_info.columns()
-        );
-
-        let event_proxy = EventProxy::new(proxy, display.window.id());
-
-        // Create the terminal.
-        //
-        // This object contains all of the state about what's being displayed. It's
-        // wrapped in a clonable mutex since both the I/O loop and display need to
-        // access it.
-        let terminal = Term::new(config.term_options(), &display.size_info, event_proxy.clone());
-        let terminal = Arc::new(FairMutex::new(terminal));
-
-        // Create the PTY.
-        //
-        // The PTY forks a process to run the shell on the slave side of the
-        // pseudoterminal. A file descriptor for the master side is retained for
-        // reading/writing to the shell.
-        let pty =
-            tty::new(&pty_config, display.size_info.into(), display.window.id().into_raw() as u64)?;
-
-        #[cfg(not(windows))]
-        let master_fd = pty.file().as_raw_fd();
-        #[cfg(not(windows))]
-        let shell_pid = pty.child().id();
-
-        // Create the pseudoterminal I/O loop.
-        //
-        // PTY I/O is ran on another thread as to not occupy cycles used by the
-        // renderer and input processing. Note that access to the terminal state is
-        // synchronized since the I/O loop updates the state, and the display
-        // consumes it periodically.
-        let event_loop = PtyEventLoop::new(
-            Arc::clone(&terminal),
-            event_proxy.clone(),
-            pty,
-            pty_config.drain_on_exit,
-            config.debug.ref_test,
+        let initial_tab = Tab::new(
+            0,
+            display.window.id(),
+            &config,
+            &display.size_info,
+            proxy.clone(),
+            false, // Initial tab is ephemeral
         )?;
 
-        // The event loop channel allows write requests from the event processor
-        // to be sent to the pty loop and ultimately written to the pty.
-        let loop_tx = event_loop.channel();
-
-        // Kick off the I/O thread.
-        let _io_thread = event_loop.spawn();
-
-        // Start cursor blinking, in case `Focused` isn't sent on startup.
-        if config.cursor.style().blinking {
-            event_proxy.send_event(TerminalEvent::CursorBlinkingChange.into());
-        }
-
-        // Create context for the Alacritty window.
         Ok(WindowContext {
-            preserve_title,
-            terminal,
             display,
-            #[cfg(not(windows))]
-            master_fd,
-            #[cfg(not(windows))]
-            shell_pid,
             config,
-            notifier: Notifier(loop_tx),
-            cursor_blink_timed_out: Default::default(),
-            prev_bell_cmd: Default::default(),
-            inline_search_state: Default::default(),
+            proxy,
+            tabs: vec![initial_tab],
+            active_tab_index: 0,
+            next_tab_id: 1,
+            tab_rects: Vec::new(),
+            hovered_tab: None,
+            hovered_close: None,
+            tab_bar_hovered: false,
+            tab_bar_visible_until: None,
             message_buffer: Default::default(),
-            search_state: Default::default(),
             event_queue: Default::default(),
             modifiers: Default::default(),
-            occluded: Default::default(),
-            mouse: Default::default(),
             touch: Default::default(),
+            occluded: Default::default(),
             dirty: Default::default(),
         })
     }
 
-    /// Replace the PTY with a fresh instance.
-    pub fn replace_pty(&mut self, proxy: EventLoopProxy) -> Result<(), Box<dyn Error>> {
-        let _ = self.notifier.0.send(Msg::Shutdown);
+    #[inline]
+    pub fn active_tab(&self) -> &Tab {
+        &self.tabs[self.active_tab_index]
+    }
 
-        let pty_config = self.config.pty_config();
-        let event_proxy = EventProxy::new(proxy, self.display.window.id());
-        let terminal =
-            Term::new(self.config.term_options(), &self.display.size_info, event_proxy.clone());
-        let terminal = Arc::new(FairMutex::new(terminal));
+    #[inline]
+    pub fn active_tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active_tab_index]
+    }
 
-        let pty = tty::new(
-            &pty_config,
-            self.display.size_info.into(),
-            self.display.window.id().into_raw() as u64,
-        )?;
+    #[inline]
+    pub fn tab_by_id_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
 
-        #[cfg(not(windows))]
-        let master_fd = pty.file().as_raw_fd();
-        #[cfg(not(windows))]
-        let shell_pid = pty.child().id();
+    #[inline]
+    pub fn has_pinned_tab(&self) -> bool {
+        self.tabs.iter().any(|t| t.pinned)
+    }
 
-        let event_loop = PtyEventLoop::new(
-            Arc::clone(&terminal),
-            event_proxy.clone(),
-            pty,
-            pty_config.drain_on_exit,
-            self.config.debug.ref_test,
-        )?;
-
-        let loop_tx = event_loop.channel();
-        let _io_thread = event_loop.spawn();
-
-        if self.config.cursor.style().blinking {
-            event_proxy.send_event(TerminalEvent::CursorBlinkingChange.into());
+    #[inline]
+    pub fn tab_bar_visible(&self) -> bool {
+        if self.tabs.len() <= 1 && !self.has_pinned_tab() {
+            return false;
         }
+        if self.config.tabs.show_on_hover {
+            self.tab_bar_hovered || self.is_tab_bar_temporarily_visible()
+        } else {
+            true
+        }
+    }
 
-        self.terminal = terminal;
-        #[cfg(not(windows))]
+    #[inline]
+    pub fn is_tab_bar_temporarily_visible(&self) -> bool {
+        self.tab_bar_visible_until.map_or(false, |deadline| Instant::now() < deadline)
+    }
+
+    /// Briefly show the tab bar when a tab action occurs (create/close/switch).
+    pub fn trigger_tab_bar_temporary_visibility(&mut self) {
+        let delay_ms = self.config.tabs.visibility_delay;
+        if delay_ms > 0
+            && self.config.tabs.show_on_hover
+            && (self.has_pinned_tab() || self.tabs.len() > 1)
         {
-            self.master_fd = master_fd;
-            self.shell_pid = shell_pid;
+            self.tab_bar_visible_until = Some(Instant::now() + Duration::from_millis(delay_ms));
+            self.dirty = true;
+            self.display.window.request_redraw();
         }
-        self.notifier = Notifier(loop_tx);
-        self.cursor_blink_timed_out = false;
-        self.prev_bell_cmd = None;
-        self.inline_search_state = Default::default();
-        self.message_buffer = Default::default();
-        self.search_state = Default::default();
-        self.event_queue.clear();
-        self.mouse = Default::default();
-        self.touch = Default::default();
+    }
+
+    /// Computed tab bar height based on configuration and tab font metrics.
+    #[inline]
+    pub fn computed_tab_bar_height(&self) -> f32 {
+        let scale_factor = self.display.window.scale_factor as f32;
+        let font_height = self.display.tab_font_line_height();
+        self.config.tabs.calculate_height(font_height, scale_factor)
+    }
+
+    /// Synchronize tab bar visibility and viewport layout.
+    pub fn sync_tab_bar_visibility(&mut self) {
+        // When show_on_hover is enabled, the terminal content is NOT resized or shifted.
+        // The tab bar overlays and slides in from the top without moving the main window.
+        let target_tab_bar_height = if self.config.tabs.show_on_hover {
+            0.0
+        } else if self.tab_bar_visible() {
+            self.computed_tab_bar_height()
+        } else {
+            0.0
+        };
+
+        if (self.display.size_info.tab_bar_height() - target_tab_bar_height).abs() > f32::EPSILON {
+            let padding = self.config.window.padding(self.display.window.scale_factor as f32);
+            let new_size = SizeInfo::with_tab_bar(
+                self.display.size_info.width(),
+                self.display.size_info.height(),
+                self.display.size_info.cell_width(),
+                self.display.size_info.cell_height(),
+                padding.0,
+                padding.1,
+                target_tab_bar_height,
+                true,
+            );
+            self.display.size_info = new_size;
+            self.display.resize_renderer();
+            self.display.damage_tracker.resize(new_size.screen_lines(), new_size.columns());
+
+            // Resize all tabs to the new size
+            for tab in &mut self.tabs {
+                tab.notifier.on_resize(new_size.into());
+                tab.terminal.lock().resize(new_size);
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Create a new tab (pins current context, spawns new ephemeral tab on right).
+    pub fn create_tab(&mut self) -> Result<(), Box<dyn Error>> {
+        if let Some(current) = self.tabs.get_mut(self.active_tab_index) {
+            current.pinned = true;
+        }
+
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+
+        let tab = Tab::new(
+            id,
+            self.display.window.id(),
+            &self.config,
+            &self.display.size_info,
+            self.proxy.clone(),
+            false,
+        )?;
+
+        self.tabs.push(tab);
+        self.active_tab_index = self.tabs.len() - 1;
+
+        self.trigger_tab_bar_temporary_visibility();
+        self.sync_tab_bar_visibility();
+
+        let title = self.active_tab().title.clone();
+        if !self.active_tab().preserve_title {
+            self.display.window.set_title(title);
+        }
+
         self.dirty = true;
-        if !self.preserve_title {
-            self.display.window.set_title(self.config.window.identity.title.clone());
-        }
         self.display.window.request_redraw();
 
+        Ok(())
+    }
+
+    /// Close tab at specified index. Returns true if this was the last tab and the window should close.
+    pub fn close_tab_at(&mut self, index: usize) -> bool {
+        if self.tabs.len() <= 1 {
+            return true;
+        }
+
+        if index < self.tabs.len() {
+            let mut tab = self.tabs.remove(index);
+            tab.shutdown();
+
+            if self.active_tab_index > index {
+                self.active_tab_index -= 1;
+            } else if self.active_tab_index >= self.tabs.len() {
+                self.active_tab_index = self.tabs.len() - 1;
+            }
+
+            self.trigger_tab_bar_temporary_visibility();
+            self.sync_tab_bar_visibility();
+
+            let title = self.active_tab().title.clone();
+            if !self.active_tab().preserve_title {
+                self.display.window.set_title(title);
+            }
+
+            self.dirty = true;
+            self.display.window.request_redraw();
+        }
+
+        false
+    }
+
+    /// Close the active tab.
+    pub fn close_active_tab(&mut self) -> bool {
+        self.close_tab_at(self.active_tab_index)
+    }
+
+    /// Close tab by its unique id.
+    pub fn close_tab_by_id(&mut self, tab_id: TabId) -> bool {
+        if let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) {
+            self.close_tab_at(pos)
+        } else {
+            false
+        }
+    }
+
+    /// Select tab by index.
+    pub fn select_tab(&mut self, index: usize) {
+        if index < self.tabs.len() && index != self.active_tab_index {
+            self.active_tab_index = index;
+            let title = self.active_tab().title.clone();
+            if !self.active_tab().preserve_title {
+                self.display.window.set_title(title);
+            }
+            self.trigger_tab_bar_temporary_visibility();
+            self.dirty = true;
+            self.display.window.request_redraw();
+        }
+    }
+
+    /// Select next tab.
+    pub fn select_next_tab(&mut self) {
+        if self.tabs.len() > 1 {
+            let next = (self.active_tab_index + 1) % self.tabs.len();
+            self.select_tab(next);
+        }
+    }
+
+    /// Select previous tab.
+    pub fn select_prev_tab(&mut self) {
+        if self.tabs.len() > 1 {
+            let prev = if self.active_tab_index == 0 {
+                self.tabs.len() - 1
+            } else {
+                self.active_tab_index - 1
+            };
+            self.select_tab(prev);
+        }
+    }
+
+    /// Reinitialize action:
+    /// - When focused: reloads the active tab.
+    /// - When not focused: only ever reinitializes/recreates the ephemeral tab (rightmost).
+    pub fn reinitialize(&mut self, is_focused: bool) -> Result<(), Box<dyn Error>> {
+        if is_focused {
+            let window_id = self.display.window.id();
+            let config = self.config.clone();
+            let size_info = self.display.size_info;
+            let proxy = self.proxy.clone();
+            self.active_tab_mut().replace_pty(window_id, &config, &size_info, proxy)?;
+        } else {
+            let has_ephemeral = self.tabs.last().map_or(false, |t| !t.pinned);
+            if has_ephemeral {
+                let idx = self.tabs.len() - 1;
+                self.active_tab_index = idx;
+                let window_id = self.display.window.id();
+                let config = self.config.clone();
+                let size_info = self.display.size_info;
+                let proxy = self.proxy.clone();
+                self.tabs[idx].replace_pty(window_id, &config, &size_info, proxy)?;
+            } else {
+                let id = self.next_tab_id;
+                self.next_tab_id += 1;
+                let tab = Tab::new(
+                    id,
+                    self.display.window.id(),
+                    &self.config,
+                    &self.display.size_info,
+                    self.proxy.clone(),
+                    false,
+                )?;
+                self.tabs.push(tab);
+                self.active_tab_index = self.tabs.len() - 1;
+                self.sync_tab_bar_visibility();
+            }
+        }
+
+        let title = self.active_tab().title.clone();
+        if !self.active_tab().preserve_title {
+            self.display.window.set_title(title);
+        }
+        self.dirty = true;
+        self.display.window.request_redraw();
         Ok(())
     }
 
@@ -304,7 +438,12 @@ impl WindowContext {
         let old_config = mem::replace(&mut self.config, new_config);
 
         self.display.update_config(&self.config);
-        self.terminal.lock().set_options(self.config.term_options());
+        if (old_config.tabs.font_size - self.config.tabs.font_size).abs() > f32::EPSILON {
+            self.display.update_tab_font_size(self.config.tabs.font_size);
+        }
+        for tab in &mut self.tabs {
+            tab.terminal.lock().set_options(self.config.term_options());
+        }
 
         // Reload cursor if its thickness has changed.
         if (old_config.cursor.thickness() - self.config.cursor.thickness()).abs() > f32::EPSILON {
@@ -322,8 +461,6 @@ impl WindowContext {
             self.display.pending_update.set_font(font);
         }
 
-        // Always reload the theme to account for auto-theme switching.
-
         // Update display if either padding options or resize increments were changed.
         let window_config = &old_config.window;
         if window_config.padding(1.) != self.config.window.padding(1.)
@@ -332,30 +469,14 @@ impl WindowContext {
             self.display.pending_update.dirty = true;
         }
 
-        // Update title on config reload according to the following table.
-        //
-        // │cli │ dynamic_title │ current_title == old_config ││ set_title │
-        // │ Y  │       _       │              _              ││     N     │
-        // │ N  │       Y       │              Y              ││     Y     │
-        // │ N  │       Y       │              N              ││     N     │
-        // │ N  │       N       │              _              ││     Y     │
-        if !self.preserve_title
-            && (!false || self.display.window.title() == old_config.window.identity.title)
+        self.sync_tab_bar_visibility();
+
+        if !self.active_tab().preserve_title
+            && self.display.window.title() == old_config.window.identity.title
         {
             self.display.window.set_title(self.config.window.identity.title.clone());
         }
 
-        let transparent = self.config.window_opacity() < 1. || self.config.window.radius > 0;
-
-        #[cfg(target_os = "macos")]
-        self.display.window.set_option_as_alt(self.config.window.option_as_alt());
-
-        // Change opacity and blur state.
-        self.display.window.set_transparent(transparent);
-        self.display.window.set_blur(self.config.window.blur);
-
-        // Update hint keys.
-        self.display.hint_state.update_alphabet(self.config.hints.alphabet());
 
         // Update cursor blinking.
         let event = Event::new(TerminalEvent::CursorBlinkingChange.into(), None);
@@ -381,8 +502,6 @@ impl WindowContext {
 
         // Request immediate re-draw if visual bell animation is not finished yet.
         if !self.display.visual_bell.completed() {
-            // We can get an OS redraw which bypasses alacritty's frame throttling, thus
-            // marking the window as dirty when we don't have frame yet.
             if self.display.window.has_frame {
                 self.display.window.request_redraw();
             } else {
@@ -391,14 +510,49 @@ impl WindowContext {
         }
 
         // Redraw the window.
-        let terminal = self.terminal.lock();
-        self.display.draw(
-            terminal,
+        let terminal = self.tabs[self.active_tab_index].terminal.clone();
+        let terminal_lock = terminal.lock();
+
+        let is_visible = self.tab_bar_visible();
+        let tab_headers: Option<Vec<_>> = if is_visible {
+            Some(self.tabs.iter().map(|t| t.header()).collect())
+        } else {
+            None
+        };
+        let tabs_info = tab_headers.as_ref().map(|headers| {
+            (
+                headers.as_slice(),
+                self.active_tab_index,
+                self.hovered_tab,
+                self.hovered_close,
+            )
+        });
+        self.tab_rects = self.display.draw(
+            terminal_lock,
             scheduler,
             &self.message_buffer,
             &self.config,
-            &mut self.search_state,
+            &mut self.tabs[self.active_tab_index].search_state,
+            tabs_info,
         );
+
+        // Schedule timer to hide tab bar after action delay if temporary visibility is active
+        if let Some(deadline) = self.tab_bar_visible_until {
+            let now = Instant::now();
+            if deadline > now {
+                let remaining = deadline - now;
+                let timer_id = TimerId::new(Topic::TabBarHide, self.display.window.id());
+                scheduler.unschedule(timer_id);
+                scheduler.schedule(
+                    Event::new(EventType::TabBarHide, self.display.window.id()),
+                    remaining,
+                    false,
+                    timer_id,
+                );
+            } else {
+                self.tab_bar_visible_until = None;
+            }
+        }
     }
 
     /// Process events for this terminal window.
@@ -408,6 +562,117 @@ impl WindowContext {
         scheduler: &mut Scheduler,
         event: WinitEvent,
     ) {
+        // Intercept mouse clicks, hide events, and hover on the top tab bar.
+        if self.has_pinned_tab() || self.tabs.len() > 1 {
+            let trigger_height = self.computed_tab_bar_height();
+            let is_interactive = self.tab_bar_visible();
+
+            match &event {
+                WinitEvent::UserEvent(Event { payload: EventType::TabBarHide, .. }) => {
+                    let now = Instant::now();
+                    if self.tab_bar_visible_until.is_some_and(|deadline| now >= deadline) {
+                        self.tab_bar_visible_until = None;
+                        self.sync_tab_bar_visibility();
+                        self.dirty = true;
+                        self.display.window.request_redraw();
+                    }
+                },
+                WinitEvent::WindowEvent(WindowEvent::PointerMoved { position, .. }) => {
+                    let (x, y) = (position.x as f32, position.y as f32);
+                    let in_tab_bar_zone = y < trigger_height;
+
+                    if self.config.tabs.show_on_hover && self.tab_bar_hovered != in_tab_bar_zone {
+                        self.tab_bar_hovered = in_tab_bar_zone;
+                        self.sync_tab_bar_visibility();
+                        self.dirty = true;
+                        self.display.window.request_redraw();
+                    }
+
+                    if is_interactive && y < trigger_height {
+                        self.display.window.set_mouse_cursor(winit::cursor::CursorIcon::Pointer);
+
+                        let mut new_hovered_tab = None;
+                        let mut new_hovered_close = None;
+                        for tab_rect in &self.tab_rects {
+                            if tab_rect.contains_tab(x, y) {
+                                new_hovered_tab = Some(tab_rect.tab_index);
+                                if tab_rect.contains_close(x, y) {
+                                    new_hovered_close = Some(tab_rect.tab_index);
+                                }
+                                break;
+                            }
+                        }
+
+                        if self.hovered_tab != new_hovered_tab || self.hovered_close != new_hovered_close {
+                            self.hovered_tab = new_hovered_tab;
+                            self.hovered_close = new_hovered_close;
+                            self.dirty = true;
+                            self.display.window.request_redraw();
+                        }
+                    } else if self.hovered_tab.is_some() || self.hovered_close.is_some() {
+                        self.hovered_tab = None;
+                        self.hovered_close = None;
+                        self.dirty = true;
+                        self.display.window.request_redraw();
+                    }
+                },
+                WinitEvent::WindowEvent(WindowEvent::PointerLeft { .. }) => {
+                    let mut needs_redraw = false;
+                    if self.tab_bar_hovered {
+                        self.tab_bar_hovered = false;
+                        if self.config.tabs.show_on_hover {
+                            self.sync_tab_bar_visibility();
+                        }
+                        needs_redraw = true;
+                    }
+                    if self.hovered_tab.is_some() || self.hovered_close.is_some() {
+                        self.hovered_tab = None;
+                        self.hovered_close = None;
+                        needs_redraw = true;
+                    }
+                    if needs_redraw {
+                        self.dirty = true;
+                        self.display.window.request_redraw();
+                    }
+                },
+                WinitEvent::WindowEvent(WindowEvent::PointerButton { state, position, button, .. })
+                    if is_interactive =>
+                {
+                    let (x, y) = (position.x as f32, position.y as f32);
+                    if y < trigger_height {
+                        if *state == ElementState::Pressed {
+                            if let Some(mouse_button) = button.clone().mouse_button() {
+                                for tab_rect in &self.tab_rects {
+                                    if tab_rect.contains_tab(x, y) {
+                                        // Close button is only accessible when tab is hovered
+                                        if self.hovered_tab == Some(tab_rect.tab_index)
+                                            && tab_rect.contains_close(x, y)
+                                            && mouse_button == MouseButton::Left
+                                        {
+                                            if self.close_tab_at(tab_rect.tab_index) {
+                                                self.proxy.send_event(Event::new(crate::event::EventType::Quit, None));
+                                            }
+                                            return;
+                                        } else if mouse_button == MouseButton::Left {
+                                            self.select_tab(tab_rect.tab_index);
+                                            return;
+                                        } else if mouse_button == MouseButton::Middle {
+                                            if self.close_tab_at(tab_rect.tab_index) {
+                                                self.proxy.send_event(Event::new(crate::event::EventType::Quit, None));
+                                            }
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return;
+                    }
+                },
+                _ => {},
+            }
+        }
+
         match event {
             WinitEvent::AboutToWait | WinitEvent::WindowEvent(WindowEvent::RedrawRequested) => {
                 // Skip further event handling with no staged updates.
@@ -423,29 +688,34 @@ impl WindowContext {
             },
         }
 
-        let mut terminal = self.terminal.lock();
+        let mut tab_op = None;
+        let active_tab_index = self.active_tab_index;
+        let terminal_arc = self.tabs[active_tab_index].terminal.clone();
+        let mut terminal = terminal_arc.lock();
+        let active_tab = &mut self.tabs[active_tab_index];
 
-        let old_is_searching = self.search_state.history_index.is_some();
+        let old_is_searching = active_tab.search_state.regex().is_some();
 
         let context = ActionContext {
-            cursor_blink_timed_out: &mut self.cursor_blink_timed_out,
-            prev_bell_cmd: &mut self.prev_bell_cmd,
+            cursor_blink_timed_out: &mut active_tab.cursor_blink_timed_out,
+            prev_bell_cmd: &mut active_tab.prev_bell_cmd,
             message_buffer: &mut self.message_buffer,
-            inline_search_state: &mut self.inline_search_state,
-            search_state: &mut self.search_state,
+            inline_search_state: &mut active_tab.inline_search_state,
+            search_state: &mut active_tab.search_state,
             modifiers: &mut self.modifiers,
-            notifier: &mut self.notifier,
+            notifier: &mut active_tab.notifier,
             display: &mut self.display,
-            mouse: &mut self.mouse,
+            mouse: &mut active_tab.mouse,
             touch: &mut self.touch,
             dirty: &mut self.dirty,
             occluded: &mut self.occluded,
             terminal: &mut terminal,
             #[cfg(not(windows))]
-            master_fd: self.master_fd,
+            master_fd: active_tab.master_fd,
             #[cfg(not(windows))]
-            shell_pid: self.shell_pid,
-            preserve_title: self.preserve_title,
+            shell_pid: active_tab.shell_pid,
+            preserve_title: active_tab.preserve_title,
+            tab_op: &mut tab_op,
             config: &self.config,
             clipboard,
             scheduler,
@@ -456,32 +726,58 @@ impl WindowContext {
             processor.handle_event(event);
         }
 
+        drop(processor);
+
         // Process DisplayUpdate events.
         if self.display.pending_update.dirty {
             Self::submit_display_update(
                 &mut terminal,
                 &mut self.display,
-                &mut self.notifier,
+                &mut active_tab.notifier,
                 &self.message_buffer,
-                &mut self.search_state,
+                &mut active_tab.search_state,
                 old_is_searching,
                 &self.config,
             );
             self.dirty = true;
         }
 
-        if self.dirty || self.mouse.hint_highlight_dirty {
+        if self.dirty || active_tab.mouse.hint_highlight_dirty {
             self.dirty |= self.display.update_highlighted_hints(
                 &terminal,
                 &self.config,
-                &self.mouse,
+                &active_tab.mouse,
                 self.modifiers.state(),
             );
-            self.mouse.hint_highlight_dirty = false;
+            active_tab.mouse.hint_highlight_dirty = false;
         }
 
-        // Don't call `request_redraw` when event is `RedrawRequested` since the `dirty` flag
-        // represents the current frame, but redraw is for the next frame.
+        drop(terminal);
+
+        if let Some(op) = tab_op {
+            match op {
+                TabOp::Create => {
+                    if let Err(e) = self.create_tab() {
+                        log::error!("Failed to create tab: {e:?}");
+                    }
+                },
+                TabOp::Close => {
+                    if self.close_active_tab() {
+                        self.proxy.send_event(Event::new(crate::event::EventType::Quit, None));
+                    }
+                },
+                TabOp::CloseAt(idx) => {
+                    if self.close_tab_at(idx) {
+                        self.proxy.send_event(Event::new(crate::event::EventType::Quit, None));
+                    }
+                },
+                TabOp::Select(idx) => self.select_tab(idx),
+                TabOp::SelectNext => self.select_next_tab(),
+                TabOp::SelectPrev => self.select_prev_tab(),
+            }
+        }
+
+        // Don't call `request_redraw` when event is `RedrawRequested`.
         if self.dirty
             && self.display.window.has_frame
             && !self.occluded
@@ -500,7 +796,7 @@ impl WindowContext {
     #[allow(unused)]
     pub fn write_ref_test_results(&self) {
         // Dump grid state.
-        let mut grid = self.terminal.lock().grid().clone();
+        let mut grid = self.active_tab().terminal.lock().grid().clone();
         grid.initialize_all();
         grid.truncate();
 
@@ -548,7 +844,6 @@ impl WindowContext {
 
         let new_is_searching = search_state.history_index.is_some();
         if !old_is_searching && new_is_searching {
-            // Scroll on search start to make sure origin is visible with minimal viewport motion.
             let display_offset = terminal.grid().display_offset();
             if display_offset == 0 && cursor_at_bottom && !origin_at_bottom {
                 terminal.scroll_display(Scroll::Delta(1));
@@ -561,7 +856,8 @@ impl WindowContext {
 
 impl Drop for WindowContext {
     fn drop(&mut self) {
-        // Shutdown the terminal's PTY.
-        let _ = self.notifier.0.send(Msg::Shutdown);
+        for tab in &mut self.tabs {
+            tab.shutdown();
+        }
     }
 }

@@ -68,6 +68,20 @@ pub trait TextRenderer<'a> {
         })
     }
 
+    /// Draw tab cells using the tab font.
+    fn draw_tab_cells<'b: 'a, I: Iterator<Item = RenderableCell>>(
+        &'b mut self,
+        size_info: &'b SizeInfo,
+        glyph_cache: &'a mut GlyphCache,
+        cells: I,
+    ) {
+        self.with_api(size_info, |mut api| {
+            for cell in cells {
+                api.draw_tab_cell(cell, glyph_cache, size_info);
+            }
+        })
+    }
+
     fn with_api<'b: 'a, F, T>(&'b mut self, size_info: &'b SizeInfo, func: F) -> T
     where
         F: FnOnce(Self::RenderApi) -> T;
@@ -80,6 +94,26 @@ pub trait TextRenderer<'a> {
             let program = self.program();
             gl::UseProgram(program.id());
             update_projection(program.projection_uniform(), size);
+            gl::UseProgram(0);
+        }
+    }
+
+    /// Resize the text rendering for tab bar with 1:1 pixel scale to eliminate blurriness.
+    fn resize_tab_bar(
+        &self,
+        window_width: f32,
+        tab_bar_height: f32,
+        y_offset: f32,
+    ) {
+        unsafe {
+            let program = self.program();
+            gl::UseProgram(program.id());
+            update_tab_bar_projection(
+                program.projection_uniform(),
+                window_width,
+                tab_bar_height,
+                y_offset,
+            );
             gl::UseProgram(0);
         }
     }
@@ -170,7 +204,29 @@ pub trait TextRenderApi<T: TextRenderBatch>: LoadGlyph {
             }
         }
     }
+
+    /// Draw tab cell with dedicated system font.
+    fn draw_tab_cell(
+        &mut self,
+        mut cell: RenderableCell,
+        glyph_cache: &mut GlyphCache,
+        size_info: &SizeInfo,
+    ) {
+        let font_key = glyph_cache.tab_font_key;
+
+        let hidden = cell.flags.contains(Flags::HIDDEN);
+        if cell.character == '\t' || hidden {
+            cell.character = ' ';
+        }
+
+        let glyph_key =
+            GlyphKey { font_key, size: glyph_cache.tab_font_size, character: cell.character };
+
+        let glyph = glyph_cache.get_tab(glyph_key, self);
+        self.add_render_item(&cell, &glyph, size_info);
+    }
 }
+
 
 pub trait TextShader {
     fn id(&self) -> GLuint;
@@ -201,19 +257,43 @@ fn update_projection(u_projection: GLint, size: &SizeInfo) {
     let height = size.height();
     let padding_x = size.padding_x();
     let padding_y = size.padding_y();
+    let tab_bar_height = size.tab_bar_height();
+
+    let text_height = height - tab_bar_height - 2. * padding_y;
 
     // Bounds check.
-    if (width as u32) < (2 * padding_x as u32) || (height as u32) < (2 * padding_y as u32) {
+    if (width as u32) < (2 * padding_x as u32) || (text_height as i32) <= 0 {
         return;
     }
 
     // Compute scale and offset factors, from pixel to ndc space. Y is inverted.
     //   [0, width - 2 * padding_x] to [-1, 1]
-    //   [height - 2 * padding_y, 0] to [-1, 1]
+    //   [text_height, 0] to [-1, 1]
     let scale_x = 2. / (width - 2. * padding_x);
-    let scale_y = -2. / (height - 2. * padding_y);
+    let scale_y = -2. / text_height;
     let offset_x = -1.;
     let offset_y = 1.;
+
+    unsafe {
+        gl::Uniform4f(u_projection, offset_x, offset_y, scale_x, scale_y);
+    }
+}
+
+fn update_tab_bar_projection(
+    u_projection: GLint,
+    window_width: f32,
+    tab_bar_height: f32,
+    y_offset: f32,
+) {
+    if window_width <= 0.0 || tab_bar_height <= 0.0 {
+        return;
+    }
+
+    // 1:1 pixel scale within tab bar viewport so glyph textures are never bilinearly stretched.
+    let scale_x = 2.0 / window_width;
+    let scale_y = -2.0 / tab_bar_height;
+    let offset_x = -1.0;
+    let offset_y = 1.0 - 2.0 * y_offset / tab_bar_height;
 
     unsafe {
         gl::Uniform4f(u_projection, offset_x, offset_y, scale_x, scale_y);

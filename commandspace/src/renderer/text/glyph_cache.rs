@@ -37,6 +37,7 @@ pub struct Glyph {
     pub uv_left: f32,
     pub uv_width: f32,
     pub uv_height: f32,
+    pub advance: i16,
 }
 
 /// Naïve glyph cache.
@@ -76,13 +77,71 @@ pub struct GlyphCache {
 
     /// Whether to use the built-in font for box drawing characters.
     builtin_box_drawing: bool,
+
+    /// Tab regular font.
+    pub tab_font_key: FontKey,
+
+    /// Tab font size.
+    pub tab_font_size: crossfont::Size,
+
+    /// Tab font metrics.
+    pub tab_font_metrics: Metrics,
+
+    /// Cache of proportional character advances for tab font.
+    pub tab_advance_cache: HashMap<char, f32, RandomState>,
+
+    #[cfg(target_os = "macos")]
+    pub ct_tab_font: Option<core_text::font::CTFont>,
+}
+
+#[cfg(target_os = "macos")]
+type CGGlyph = u16;
+#[cfg(target_os = "macos")]
+type CFIndex = isize;
+#[cfg(target_os = "macos")]
+type UniChar = u16;
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreText", kind = "framework")]
+unsafe extern "C" {
+    fn CTFontGetGlyphsForCharacters(
+        font: *const std::ffi::c_void,
+        characters: *const UniChar,
+        glyphs: *mut CGGlyph,
+        count: CFIndex,
+    ) -> bool;
+    fn CTFontGetAdvancesForGlyphs(
+        font: *const std::ffi::c_void,
+        orientation: u32,
+        glyphs: *const CGGlyph,
+        advances: *mut [f64; 2],
+        count: CFIndex,
+    ) -> f64;
 }
 
 impl GlyphCache {
-    pub fn new(mut rasterizer: Rasterizer, font: &Font) -> Result<GlyphCache, crossfont::Error> {
+    #[cfg(target_os = "macos")]
+    fn load_ct_tab_font(size: crossfont::Size) -> Option<core_text::font::CTFont> {
+        use core_text::font::new_from_name;
+        let pt = size.as_pt() as f64;
+        new_from_name(".AppleSystemUIFont", pt)
+            .or_else(|_| new_from_name("Helvetica Neue", pt))
+            .or_else(|_| new_from_name("Menlo", pt))
+            .ok()
+    }
+
+    pub fn new(
+        mut rasterizer: Rasterizer,
+        font: &Font,
+        tab_font_size: crossfont::Size,
+    ) -> Result<GlyphCache, crossfont::Error> {
         let (regular, bold, italic, bold_italic) = Self::compute_font_keys(font, &mut rasterizer)?;
 
         let metrics = GlyphCache::load_font_metrics(&mut rasterizer, font, regular)?;
+
+        let (tab_font_key, tab_font_metrics) =
+            Self::load_tab_font(&mut rasterizer, tab_font_size, regular, metrics);
+
         Ok(Self {
             cache: Default::default(),
             rasterizer,
@@ -95,7 +154,165 @@ impl GlyphCache {
             glyph_offset: font.glyph_offset,
             metrics,
             builtin_box_drawing: font.builtin_box_drawing,
+            tab_font_key,
+            tab_font_size,
+            tab_font_metrics,
+            tab_advance_cache: Default::default(),
+            #[cfg(target_os = "macos")]
+            ct_tab_font: Self::load_ct_tab_font(tab_font_size),
         })
+    }
+
+    /// Load system UI font for tab labels and compute its metrics.
+    fn load_tab_font(
+        rasterizer: &mut Rasterizer,
+        size: crossfont::Size,
+        fallback_key: FontKey,
+        fallback_metrics: Metrics,
+    ) -> (FontKey, Metrics) {
+        #[cfg(target_os = "macos")]
+        let tab_font_name = ".AppleSystemUIFont";
+        #[cfg(not(target_os = "macos"))]
+        let tab_font_name = "sans-serif";
+
+        let tab_desc = FontDesc::new(
+            tab_font_name.to_string(),
+            Style::Description { slant: Slant::Normal, weight: Weight::Normal },
+        );
+        let tab_font_key = rasterizer.load_font(&tab_desc, size).unwrap_or(fallback_key);
+        let tab_font_metrics =
+            Self::load_custom_metrics(rasterizer, tab_font_key, size).unwrap_or(fallback_metrics);
+
+        (tab_font_key, tab_font_metrics)
+    }
+
+    fn load_custom_metrics(
+        rasterizer: &mut Rasterizer,
+        key: FontKey,
+        size: crossfont::Size,
+    ) -> Result<Metrics, crossfont::Error> {
+        let _ = rasterizer.get_glyph(GlyphKey { font_key: key, character: 'm', size });
+        rasterizer.metrics(key, size)
+    }
+
+    /// Get horizontal pixel advance for a tab font character.
+    #[inline]
+    pub fn get_tab_glyph_advance(&mut self, character: char) -> f32 {
+        if let Some(&adv) = self.tab_advance_cache.get(&character) {
+            return adv;
+        }
+
+        let adv = self.compute_tab_glyph_advance(character);
+        self.tab_advance_cache.insert(character, adv);
+        adv
+    }
+
+    fn compute_tab_glyph_advance(&mut self, character: char) -> f32 {
+        #[cfg(target_os = "macos")]
+        if let Some(ref ct_font) = self.ct_tab_font {
+            use core_foundation::base::TCFType;
+            let mut buffer = [0u16; 2];
+            let encoded = character.encode_utf16(&mut buffer);
+            let mut glyphs = [0 as CGGlyph; 2];
+            unsafe {
+                if CTFontGetGlyphsForCharacters(
+                    ct_font.as_CFTypeRef() as *const _,
+                    encoded.as_ptr(),
+                    glyphs.as_mut_ptr(),
+                    encoded.len() as isize,
+                ) {
+                    let adv = CTFontGetAdvancesForGlyphs(
+                        ct_font.as_CFTypeRef() as *const _,
+                        0,
+                        &glyphs[0],
+                        std::ptr::null_mut(),
+                        1,
+                    );
+                    if adv > 0.0 {
+                        return adv as f32;
+                    }
+                }
+            }
+        }
+
+        // Cross-platform fallback when not on macOS or if CoreText lookup fails.
+        // crossfont does not compute advances for proportional fonts.
+        let key = GlyphKey { font_key: self.tab_font_key, size: self.tab_font_size, character };
+        if let Ok(rasterized) = self.rasterizer.get_glyph(key) {
+            if rasterized.advance.0 > 0 {
+                return rasterized.advance.0 as f32;
+            }
+            if rasterized.width > 0 {
+                return (rasterized.width + rasterized.left.max(0) + 2).max(4) as f32;
+            }
+        }
+
+        if character == ' ' {
+            (self.tab_font_metrics.average_advance as f32 * 0.5).round().max(4.0)
+        } else {
+            self.tab_font_metrics.average_advance as f32
+        }
+    }
+
+    /// Measure pixel width of text rendered with the tab font.
+    pub fn measure_tab_text(&mut self, text: &str) -> f32 {
+        text.chars().map(|ch| self.get_tab_glyph_advance(ch)).sum()
+    }
+
+    /// Truncate text with ellipsis "…" to fit within `max_width` pixels.
+    pub fn truncate_tab_text(&mut self, text: &str, max_width: f32) -> String {
+        let full_width = self.measure_tab_text(text);
+        if full_width <= max_width {
+            return text.to_string();
+        }
+        let ellipsis = "…";
+        let ellipsis_w = self.measure_tab_text(ellipsis);
+        let avail = (max_width - ellipsis_w).max(0.0);
+        let mut cur_w = 0.0;
+        let mut result = String::new();
+        for ch in text.chars() {
+            let ch_w = self.get_tab_glyph_advance(ch);
+            if cur_w + ch_w > avail {
+                break;
+            }
+            cur_w += ch_w;
+            result.push(ch);
+        }
+        result.push_str(ellipsis);
+        result
+    }
+
+    /// Generate renderable cells for proportional text using the dedicated system tab font.
+    pub fn push_tab_text_cells(
+        &mut self,
+        start_x: f32,
+        fg: crate::display::color::Rgb,
+        bg: crate::display::color::Rgb,
+        bg_alpha: f32,
+        text: &str,
+        cells: &mut Vec<crate::display::content::RenderableCell>,
+    ) {
+        use alacritty_terminal::index::{Column, Point};
+        use alacritty_terminal::term::cell::Flags;
+
+        let mut cur_x = start_x;
+        for character in text.chars() {
+            let col = cur_x.round().max(0.0) as usize;
+            let advance = self.get_tab_glyph_advance(character);
+
+            cells.push(crate::display::content::RenderableCell {
+                point: Point::new(0, Column(col)),
+                character,
+                extra: None,
+                flags: Flags::empty(),
+                bg_alpha,
+                fg,
+                bg,
+                underline: fg,
+            });
+
+            cur_x += advance;
+        }
     }
 
     // Load font metrics and adjust for glyph offset.
@@ -201,15 +418,77 @@ impl GlyphCache {
     where
         L: LoadGlyph + ?Sized,
     {
+        self.get_with_metrics(
+            glyph_key,
+            loader,
+            self.metrics,
+            self.glyph_offset,
+            self.builtin_box_drawing,
+            show_missing,
+        )
+    }
+
+    /// Load a glyph using the metrics and offset for the font that produced it.
+    fn load_glyph_with_metrics<L>(
+        &self,
+        loader: &mut L,
+        mut glyph: RasterizedGlyph,
+        metrics: Metrics,
+        glyph_offset: Delta<i8>,
+    ) -> Glyph
+    where
+        L: LoadGlyph + ?Sized,
+    {
+        glyph.left += i32::from(glyph_offset.x);
+        glyph.top += i32::from(glyph_offset.y);
+        glyph.top -= metrics.descent as i32;
+
+        // The metrics of zero-width characters are based on rendering
+        // the character after the current cell, with the anchor at the
+        // right side of the preceding character. Since we render the
+        // zero-width characters inside the preceding character, the
+        // anchor has been moved to the right by one cell.
+        if glyph.character.width() == Some(0) {
+            glyph.left += metrics.average_advance as i32;
+        }
+
+        // Add glyph to cache.
+        loader.load_glyph(&glyph)
+    }
+
+    /// Get a glyph from the dedicated tab font.
+    pub fn get_tab<L>(&mut self, glyph_key: GlyphKey, loader: &mut L) -> Glyph
+    where
+        L: LoadGlyph + ?Sized,
+    {
+        self.get_with_metrics(
+            glyph_key,
+            loader,
+            self.tab_font_metrics,
+            Delta::default(),
+            false,
+            true,
+        )
+    }
+
+    fn get_with_metrics<L>(
+        &mut self,
+        glyph_key: GlyphKey,
+        loader: &mut L,
+        metrics: Metrics,
+        glyph_offset: Delta<i8>,
+        builtin_box_drawing: bool,
+        show_missing: bool,
+    ) -> Glyph
+    where
+        L: LoadGlyph + ?Sized,
+    {
         // Try to load glyph from cache.
         if let Some(glyph) = self.cache.get(&glyph_key) {
             return *glyph;
-        };
+        }
 
-        // Rasterize the glyph using the built-in font for special characters or the user's font
-        // for everything else.
-        let rasterized = self
-            .builtin_box_drawing
+        let rasterized = builtin_box_drawing
             .then(|| {
                 builtin_font::builtin_glyph(
                     glyph_key.character,
@@ -222,50 +501,26 @@ impl GlyphCache {
             .map_or_else(|| self.rasterizer.get_glyph(glyph_key), Ok);
 
         let glyph = match rasterized {
-            Ok(rasterized) => self.load_glyph(loader, rasterized),
-            // Load fallback glyph.
+            Ok(rasterized) => {
+                self.load_glyph_with_metrics(loader, rasterized, metrics, glyph_offset)
+            },
             Err(RasterizerError::MissingGlyph(rasterized)) if show_missing => {
-                // Use `\0` as "missing" glyph to cache it only once.
                 let missing_key = GlyphKey { character: '\0', ..glyph_key };
                 if let Some(glyph) = self.cache.get(&missing_key) {
                     *glyph
                 } else {
-                    // If no missing glyph was loaded yet, insert it as `\0`.
-                    let glyph = self.load_glyph(loader, rasterized);
+                    let glyph =
+                        self.load_glyph_with_metrics(loader, rasterized, metrics, glyph_offset);
                     self.cache.insert(missing_key, glyph);
-
                     glyph
                 }
             },
-            Err(_) => self.load_glyph(loader, Default::default()),
+            Err(_) => {
+                self.load_glyph_with_metrics(loader, Default::default(), metrics, glyph_offset)
+            },
         };
 
-        // Cache rasterized glyph.
         *self.cache.entry(glyph_key).or_insert(glyph)
-    }
-
-    /// Load glyph into the atlas.
-    ///
-    /// This will apply all transforms defined for the glyph cache to the rasterized glyph before
-    pub fn load_glyph<L>(&self, loader: &mut L, mut glyph: RasterizedGlyph) -> Glyph
-    where
-        L: LoadGlyph + ?Sized,
-    {
-        glyph.left += i32::from(self.glyph_offset.x);
-        glyph.top += i32::from(self.glyph_offset.y);
-        glyph.top -= self.metrics.descent as i32;
-
-        // The metrics of zero-width characters are based on rendering
-        // the character after the current cell, with the anchor at the
-        // right side of the preceding character. Since we render the
-        // zero-width characters inside the preceding character, the
-        // anchor has been moved to the right by one cell.
-        if glyph.character.width() == Some(0) {
-            glyph.left += self.metrics.average_advance as i32;
-        }
-
-        // Add glyph to cache.
-        loader.load_glyph(&glyph)
     }
 
     /// Reset currently cached data in both GL and the registry to default state.
@@ -304,6 +559,22 @@ impl GlyphCache {
         Ok(())
     }
 
+    /// Update the dedicated tab font size and metrics.
+    pub fn update_tab_font_size(&mut self, size: crossfont::Size) -> Result<(), crossfont::Error> {
+        let (tab_font_key, tab_font_metrics) =
+            Self::load_tab_font(&mut self.rasterizer, size, self.font_key, self.metrics);
+
+        self.tab_font_key = tab_font_key;
+        self.tab_font_size = size;
+        self.tab_font_metrics = tab_font_metrics;
+        self.tab_advance_cache.clear();
+        #[cfg(target_os = "macos")]
+        {
+            self.ct_tab_font = Self::load_ct_tab_font(size);
+        }
+        Ok(())
+    }
+
     pub fn font_metrics(&self) -> crossfont::Metrics {
         self.metrics
     }
@@ -314,5 +585,32 @@ impl GlyphCache {
         self.load_glyphs_for_font(self.bold_key, loader);
         self.load_glyphs_for_font(self.italic_key, loader);
         self.load_glyphs_for_font(self.bold_italic_key, loader);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tab_font_advance() {
+        let rasterizer = Rasterizer::new().unwrap();
+        let font = Font::default();
+        let tab_size = crossfont::Size::new(13.0);
+        let mut glyph_cache = GlyphCache::new(rasterizer, &font, tab_size).unwrap();
+
+        for ch in "Commandspace".chars() {
+            let adv = glyph_cache.get_tab_glyph_advance(ch);
+            assert!(adv > 0.0, "advance for '{ch}' should be positive, got {adv}");
+        }
+
+        let close_adv = glyph_cache.get_tab_glyph_advance('×');
+        assert!(close_adv > 0.0, "advance for '×' should be positive, got {close_adv}");
+
+        let text_w = glyph_cache.measure_tab_text("Commandspace");
+        assert!(text_w > 50.0, "measured width should be > 50px, got {text_w}");
+
+        let truncated = glyph_cache.truncate_tab_text("Commandspace", 40.0);
+        assert!(truncated.ends_with('…'), "should truncate with ellipsis: {truncated}");
     }
 }

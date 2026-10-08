@@ -17,12 +17,14 @@ pub mod stats;
 pub mod terminal;
 pub mod types;
 pub mod window;
+pub mod tab;
 
 mod bindings;
 pub mod global_bindings;
 mod mouse;
 
 pub use action::{Action, MouseAction, SearchAction, ViAction};
+pub use tab::TabConfig;
 // #[cfg(test)]
 pub use bindings::Binding;
 pub use bindings::{BindingKey, BindingMode, KeyBinding, MouseEvent};

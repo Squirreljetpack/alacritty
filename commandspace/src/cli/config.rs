@@ -78,6 +78,7 @@ pub fn specific_into_alacritty_config(
 
         debug,
         default_command,
+        tabs,
     } = cfg;
     let mut terminal = Terminal::default();
     terminal.shell = Some(default_command.unwrap_or_else(default_program));
@@ -96,6 +97,7 @@ pub fn specific_into_alacritty_config(
         hints,
         terminal,
         keyboard,
+        tabs,
     }
 }
 

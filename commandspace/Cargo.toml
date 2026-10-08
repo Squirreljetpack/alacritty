@@ -80,6 +80,8 @@
   # rdev = { version = "0.5.0-2", git = "https://github.com/rustdesk-org/rdev" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+  core-foundation          = "0.10"
+  core-text                = "22"
   objc2                    = "0.6.1"
   objc2-core-foundation    = { version = "0.3", default-features = false, features = [ "std", "CFCGTypes", "CFRunLoop" ] }
   objc2-foundation         = { version = "0.3", default-features = false, features = [ "std", "NSString", "NSLocale", "NSUserDefaults" ] }

@@ -688,6 +688,8 @@ dependencies = [
  "cli_boilerplate_automation",
  "commandspace_config",
  "copypasta",
+ "core-foundation",
+ "core-text",
  "crossfont",
  "dirs",
  "easy-ext",
@@ -6135,3 +6137,7 @@ version = "0.1.6"
 [[patch.unused]]
 name = "matchmaker-minus"
 version = "5.7.201"
+
+[[patch.unused]]
+name = "matchmaker-nucleo"
+version = "0.1.0"

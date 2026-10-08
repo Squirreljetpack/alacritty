@@ -107,6 +107,37 @@ pub enum Action {
     /// Clear warning and error notices.
     ClearLogNotice,
 
+    /// Create a new tab.
+    CreateTab,
+
+    /// Close the active tab.
+    CloseTab,
+
+    /// Select the next tab.
+    SelectNextTab,
+
+    /// Select the previous tab.
+    SelectPreviousTab,
+
+    /// Select 1st tab.
+    SelectTab1,
+    /// Select 2nd tab.
+    SelectTab2,
+    /// Select 3rd tab.
+    SelectTab3,
+    /// Select 4th tab.
+    SelectTab4,
+    /// Select 5th tab.
+    SelectTab5,
+    /// Select 6th tab.
+    SelectTab6,
+    /// Select 7th tab.
+    SelectTab7,
+    /// Select 8th tab.
+    SelectTab8,
+    /// Select 9th tab.
+    SelectTab9,
+
     /// No action.
     None,
 }
@@ -142,6 +173,12 @@ pub enum WindowAction {
 
     /// Open settings gui.
     Settings,
+
+    /// Create a new tab.
+    CreateTab,
+
+    /// Close the active tab.
+    CloseTab,
 }
 
 impl From<&'static str> for Action {
@@ -443,6 +480,10 @@ fn common_keybindings() -> Vec<KeyBinding> {
         "-",    ModifiersState::CONTROL;                                                                 Action::DecreaseFontSize;
         "+" => KeyLocation::Numpad, ModifiersState::CONTROL;                                             Action::IncreaseFontSize;
         "-" => KeyLocation::Numpad, ModifiersState::CONTROL;                                             Action::DecreaseFontSize;
+        "t",    ModifiersState::CONTROL | ModifiersState::SHIFT;                                         Action::CreateTab;
+        "w",    ModifiersState::CONTROL | ModifiersState::SHIFT;                                         Action::CloseTab;
+        "t",    ModifiersState::CONTROL;                                                                 Action::CreateTab;
+        "w",    ModifiersState::CONTROL;                                                                 Action::CloseTab;
     )
 }
 
@@ -483,7 +524,8 @@ pub fn platform_key_bindings() -> Vec<KeyBinding> {
         // "h",    ModifiersState::META   | ModifiersState::ALT;                 Action::HideOtherApplications;
         "m",    ModifiersState::META;                                         Action::Window(WindowAction::Toggle);
         "q",    ModifiersState::META;                                         Action::Window(WindowAction::Quit);
-        "w",    ModifiersState::META;                                         Action::Window(WindowAction::Quit);
+        "w",    ModifiersState::META;                                         Action::CloseTab;
+        "t",    ModifiersState::META;                                         Action::CreateTab;
         "f",    ModifiersState::META, ~BindingMode::SEARCH;                   Action::SearchForward;
         "b",    ModifiersState::META, ~BindingMode::SEARCH;                   Action::SearchBackward;
         "+" => KeyLocation::Numpad, ModifiersState::META;                     Action::IncreaseFontSize;

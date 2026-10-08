@@ -28,6 +28,7 @@ pub enum Topic {
     BlinkCursor,
     BlinkTimeout,
     Frame,
+    TabBarHide,
 }
 
 /// Event scheduled to be emitted at a specific time.

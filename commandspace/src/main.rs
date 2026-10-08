@@ -46,6 +46,7 @@ mod panic;
 mod renderer;
 mod scheduler;
 mod string;
+pub mod tab;
 mod window_context;
 
 mod fzl;

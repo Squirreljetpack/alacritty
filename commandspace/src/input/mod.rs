@@ -133,6 +133,11 @@ pub trait ActionContext<T: EventListener> {
         S: AsRef<OsStr>,
     {
     }
+    fn create_tab(&mut self) {}
+    fn close_tab(&mut self) {}
+    fn select_next_tab(&mut self) {}
+    fn select_prev_tab(&mut self) {}
+    fn select_tab(&mut self, _index: usize) {}
 }
 
 #[ext]
@@ -376,6 +381,19 @@ impl<T: EventListener> Execute<T> for Action {
                 term.vi_motion(ViMotion::FirstOccupied);
                 ctx.mark_dirty();
             },
+            Action::CreateTab => ctx.create_tab(),
+            Action::CloseTab => ctx.close_tab(),
+            Action::SelectNextTab => ctx.select_next_tab(),
+            Action::SelectPreviousTab => ctx.select_prev_tab(),
+            Action::SelectTab1 => ctx.select_tab(0),
+            Action::SelectTab2 => ctx.select_tab(1),
+            Action::SelectTab3 => ctx.select_tab(2),
+            Action::SelectTab4 => ctx.select_tab(3),
+            Action::SelectTab5 => ctx.select_tab(4),
+            Action::SelectTab6 => ctx.select_tab(5),
+            Action::SelectTab7 => ctx.select_tab(6),
+            Action::SelectTab8 => ctx.select_tab(7),
+            Action::SelectTab9 => ctx.select_tab(8),
             Action::ClearHistory => ctx.terminal_mut().clear_screen(ClearMode::Saved),
             Action::ClearLogNotice => ctx.pop_message(),
             Action::Window(window_action) => match window_action {
@@ -391,6 +409,8 @@ impl<T: EventListener> Execute<T> for Action {
                 WindowAction::Focus => {
                     ctx.window().focus();
                 },
+                WindowAction::CreateTab => ctx.create_tab(),
+                WindowAction::CloseTab => ctx.close_tab(),
                 _ => {},
             },
             _ => (),
@@ -1027,7 +1047,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
         // Calculate Y position of the end of the last terminal line.
         let size = self.ctx.size_info();
-        let terminal_end = size.padding_y() as usize
+        let terminal_end = size.padding_y_top() as usize
             + size.cell_height() as usize * (size.screen_lines() + search_height);
 
         let mouse = self.ctx.mouse();
@@ -1077,8 +1097,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         let step = (SELECTION_SCROLLING_STEP * scale_factor) as i32;
 
         // Compute the height of the scrolling areas.
-        let end_top = max(min_height, size.padding_y() as i32);
-        let text_area_bottom = size.padding_y() + size.screen_lines() as f32 * size.cell_height();
+        let end_top = max(min_height, size.padding_y_top() as i32);
+        let text_area_bottom = size.padding_y_top() + size.screen_lines() as f32 * size.cell_height();
         let start_bottom = min(size.height() as i32 - min_height, text_area_bottom as i32);
 
         // Get distance from closest window boundary.

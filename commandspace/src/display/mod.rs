@@ -59,6 +59,7 @@ pub mod color;
 pub mod content;
 pub mod cursor;
 pub mod hint;
+pub mod tab_bar;
 pub mod window;
 
 mod bell;
@@ -159,6 +160,9 @@ pub struct SizeInfo<T = f32> {
     /// Vertical window padding.
     padding_y: T,
 
+    /// Height of top tab bar (0 if hidden).
+    tab_bar_height: T,
+
     /// Number of lines in the viewport.
     screen_lines: usize,
 
@@ -175,6 +179,7 @@ impl From<SizeInfo<f32>> for SizeInfo<u32> {
             cell_height: size_info.cell_height as u32,
             padding_x: size_info.padding_x as u32,
             padding_y: size_info.padding_y as u32,
+            tab_bar_height: size_info.tab_bar_height as u32,
             screen_lines: size_info.screen_lines,
             columns: size_info.screen_lines,
         }
@@ -222,25 +227,58 @@ impl<T: Clone + Copy> SizeInfo<T> {
     pub fn padding_y(&self) -> T {
         self.padding_y
     }
+
+    #[inline]
+    pub fn tab_bar_height(&self) -> T {
+        self.tab_bar_height
+    }
 }
 
 impl SizeInfo<f32> {
+    #[inline]
+    pub fn padding_y_top(&self) -> f32 {
+        self.padding_y + self.tab_bar_height
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         width: f32,
         height: f32,
         cell_width: f32,
         cell_height: f32,
+        padding_x: f32,
+        padding_y: f32,
+        dynamic_padding: bool,
+    ) -> SizeInfo {
+        Self::with_tab_bar(
+            width,
+            height,
+            cell_width,
+            cell_height,
+            padding_x,
+            padding_y,
+            0.,
+            dynamic_padding,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_tab_bar(
+        width: f32,
+        height: f32,
+        cell_width: f32,
+        cell_height: f32,
         mut padding_x: f32,
         mut padding_y: f32,
+        tab_bar_height: f32,
         dynamic_padding: bool,
     ) -> SizeInfo {
         if dynamic_padding {
             padding_x = Self::dynamic_padding(padding_x.floor(), width, cell_width);
-            padding_y = Self::dynamic_padding(padding_y.floor(), height, cell_height);
+            padding_y = Self::dynamic_padding(padding_y.floor(), height - tab_bar_height, cell_height);
         }
 
-        let lines = (height - 2. * padding_y) / cell_height;
+        let lines = (height - tab_bar_height - 2. * padding_y) / cell_height;
         let screen_lines = cmp::max(lines as usize, MIN_SCREEN_LINES);
 
         let columns = (width - 2. * padding_x) / cell_width;
@@ -253,6 +291,7 @@ impl SizeInfo<f32> {
             cell_height,
             padding_x: padding_x.floor(),
             padding_y: padding_y.floor(),
+            tab_bar_height,
             screen_lines,
             columns,
         }
@@ -270,8 +309,8 @@ impl SizeInfo<f32> {
     pub fn contains_point(&self, x: usize, y: usize) -> bool {
         x <= (self.padding_x + self.columns as f32 * self.cell_width) as usize
             && x > self.padding_x as usize
-            && y <= (self.padding_y + self.screen_lines as f32 * self.cell_height) as usize
-            && y > self.padding_y as usize
+            && y <= (self.padding_y_top() + self.screen_lines as f32 * self.cell_height) as usize
+            && y > self.padding_y_top() as usize
     }
 
     /// Calculate padding to spread it evenly around the terminal content.
@@ -412,7 +451,8 @@ impl Display {
         let font_size = config.font.size().scale(scale_factor);
         debug!("Loading \"{}\" font", config.font.normal().family);
         let font = config.font.clone().with_size(font_size);
-        let mut glyph_cache = GlyphCache::new(rasterizer, &font)?;
+        let tab_font_size = FontSize::new(config.tabs.font_size).scale(scale_factor);
+        let mut glyph_cache = GlyphCache::new(rasterizer, &font, tab_font_size)?;
 
         let metrics = glyph_cache.font_metrics();
         let (cell_width, cell_height) = compute_cell_size(config, &metrics);
@@ -692,8 +732,16 @@ impl Display {
 
         let padding = config.window.padding(self.window.scale_factor as f32);
 
-        let mut new_size =
-            SizeInfo::new(width, height, cell_width, cell_height, padding.0, padding.1, true);
+        let mut new_size = SizeInfo::with_tab_bar(
+            width,
+            height,
+            cell_width,
+            cell_height,
+            padding.0,
+            padding.1,
+            self.size_info.tab_bar_height(),
+            true,
+        );
 
         // Update number of column/lines in the viewport.
         let search_active = search_state.history_index.is_some();
@@ -763,6 +811,35 @@ impl Display {
         info!("Width: {}, Height: {}", self.size_info.width(), self.size_info.height());
     }
 
+    /// Resize the renderer to match the current size_info.
+    pub fn resize_renderer(&mut self) {
+        self.make_current();
+        self.renderer.resize(&self.size_info);
+    }
+
+    /// Height of one line rendered with the tab label font.
+    #[inline]
+    pub fn tab_font_line_height(&self) -> f32 {
+        (self.glyph_cache.tab_font_metrics.line_height as f32).ceil().max(1.0)
+    }
+
+    /// Update the tab label font without changing the terminal font.
+    pub fn update_tab_font_size(&mut self, font_size: f32) {
+        let size = FontSize::new(font_size).scale(self.window.scale_factor as f32);
+        if self.glyph_cache.tab_font_size == size {
+            return;
+        }
+
+        if let Err(err) = self.glyph_cache.update_tab_font_size(size) {
+            log::warn!("Unable to update tab font: {err}");
+            return;
+        }
+
+        let renderer_update = self.pending_renderer_update.get_or_insert(Default::default());
+        renderer_update.clear_font_cache = true;
+        self.damage_tracker.frame().mark_fully_damaged();
+    }
+
     /// Draw the screen.
     ///
     /// A reference to Term whose state is being drawn must be provided.
@@ -775,7 +852,8 @@ impl Display {
         message_buffer: &MessageBuffer,
         config: &AlacrittyConfig,
         search_state: &mut SearchState,
-    ) {
+        tabs: Option<(&[crate::tab::TabHeader], usize, Option<usize>, Option<usize>)>,
+    ) -> Vec<crate::tab::TabRect> {
         // Collect renderable content before the terminal is dropped.
         let mut content = RenderableContent::new(config, self, &terminal, search_state);
         let mut grid_cells = Vec::new();
@@ -817,7 +895,8 @@ impl Display {
 
         let requires_full_damage = self.visual_bell.intensity() != 0.
             || self.hint_state.active()
-            || search_state.regex().is_some();
+            || search_state.regex().is_some()
+            || tabs.is_some();
         if requires_full_damage {
             self.damage_tracker.frame().mark_fully_damaged();
             self.damage_tracker.next_frame().mark_fully_damaged();
@@ -963,7 +1042,7 @@ impl Display {
 
             // Create a new rectangle for the background.
             let start_line = size_info.screen_lines() + search_offset;
-            let y = size_info.cell_height().mul_add(start_line as f32, size_info.padding_y());
+            let y = size_info.cell_height().mul_add(start_line as f32, size_info.padding_y_top());
 
             let bg = match message.ty() {
                 MessageType::Error => config.colors.normal.red,
@@ -1012,6 +1091,13 @@ impl Display {
             self.draw_hyperlink_preview(config, cursor_point, display_offset);
         }
 
+        // Draw tab bar if active.
+        let tab_rects = if let Some((tabs_slice, active_tab_index, hovered_tab, hovered_close)) = tabs {
+            self.draw_tab_bar(config, tabs_slice, active_tab_index, hovered_tab, hovered_close)
+        } else {
+            Vec::new()
+        };
+
         // Notify winit that we're about to present.
         self.window.pre_present_notify();
 
@@ -1040,6 +1126,8 @@ impl Display {
         }
 
         self.damage_tracker.swap_damage();
+
+        tab_rects
     }
 
     /// Update to a new configuration.
@@ -1319,6 +1407,45 @@ impl Display {
             &self.size_info,
             &mut self.glyph_cache,
         );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_top_rounded_rect(
+        rects: &mut Vec<RenderRect>,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+        round_left: bool,
+        round_right: bool,
+        color: Rgb,
+        alpha: f32,
+    ) {
+        tab_bar::push_top_rounded_rect(
+            rects,
+            x,
+            y,
+            width,
+            height,
+            radius,
+            round_left,
+            round_right,
+            color,
+            alpha,
+        );
+    }
+
+    /// Draw the top tab bar supporting Segmented and Pills styles.
+    pub fn draw_tab_bar(
+        &mut self,
+        config: &AlacrittyConfig,
+        tabs: &[crate::tab::TabHeader],
+        active_tab_index: usize,
+        hovered_tab: Option<usize>,
+        hovered_close: Option<usize>,
+    ) -> Vec<crate::tab::TabRect> {
+        tab_bar::draw_tab_bar(self, config, tabs, active_tab_index, hovered_tab, hovered_close)
     }
 
     /// Draw render timer.
@@ -1628,4 +1755,67 @@ fn window_size(
     let height = (padding.1).mul_add(2., grid_height).floor();
 
     PhysicalSize::new(width as u32, height as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_push_top_rounded_rect() {
+        let mut rects = Vec::new();
+        let color = Rgb::new(255, 255, 255);
+
+        // Case 1: Tall rectangle with rounded top corners
+        Display::push_top_rounded_rect(
+            &mut rects,
+            0.0,
+            0.0,
+            200.0,
+            50.0,
+            10.0,
+            true,
+            true,
+            color,
+            1.0,
+        );
+
+        // 10 slice rects for the curve (dy = 0..10) + 1 mid rect (mid_h = 40.0)
+        assert_eq!(rects.len(), 11);
+        assert_eq!(rects[0].y, 0.0);
+        assert_eq!(rects[0].height, 1.0);
+        // At y=0, width should be narrower than 200 due to left & right dx
+        assert!(rects[0].width < 200.0);
+        assert!(rects[0].x > 0.0);
+        // The middle rect covers the remaining height
+        assert_eq!(rects[10].y, 10.0);
+        assert_eq!(rects[10].height, 40.0);
+        assert_eq!(rects[10].width, 200.0);
+
+        // Case 2: Thin accent line (height = 4.0) with large radius (radius = 24.0)
+        // Should NOT clamp radius to 4.0; should compute exact subpixel curve for top 4px
+        rects.clear();
+        Display::push_top_rounded_rect(
+            &mut rects,
+            0.0,
+            0.0,
+            200.0,
+            4.0,
+            24.0,
+            true,
+            false, // round left only
+            color,
+            1.0,
+        );
+
+        assert_eq!(rects.len(), 4);
+        for (i, r) in rects.iter().enumerate() {
+            assert_eq!(r.y, i as f32);
+            assert_eq!(r.height, 1.0);
+            // dx should decrease as y increases (following circular curve down)
+            if i > 0 {
+                assert!(r.x < rects[i - 1].x);
+            }
+        }
+    }
 }
