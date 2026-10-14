@@ -316,6 +316,14 @@ impl WindowContext {
 
         if index < self.tabs.len() {
             let mut tab = self.tabs.remove(index);
+
+            // Drain the graphics queues before the tab is dropped; the
+            // renderer applies them at the next draw, when the GL context is
+            // current.
+            if let Some(queues) = tab.terminal.lock().graphics_take_queues() {
+                self.display.defer_graphics_teardown(queues);
+            }
+
             tab.shutdown();
 
             if self.active_tab_index > index {

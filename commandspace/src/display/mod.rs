@@ -27,6 +27,7 @@ use crossfont::{Rasterize, Rasterizer, Size as FontSize};
 use unicode_width::UnicodeWidthChar;
 
 use alacritty_terminal::event::{EventListener, OnResize, WindowSize};
+use alacritty_terminal::graphics::UpdateQueues;
 use alacritty_terminal::grid::Dimensions as TermDimensions;
 use alacritty_terminal::index::{Column, Direction, Line, Point};
 use alacritty_terminal::selection::Selection;
@@ -50,6 +51,7 @@ use crate::display::meter::Meter;
 use crate::display::window::Window;
 use crate::event::{Event, EventType, Mouse, SearchState};
 use crate::message_bar::{MessageBuffer, MessageType};
+use crate::renderer::graphics::RenderList;
 use crate::renderer::rects::{RenderLine, RenderLines, RenderRect};
 use crate::renderer::{self, GlyphCache, Renderer, platform};
 use crate::scheduler::{Scheduler, TimerId, Topic};
@@ -421,6 +423,9 @@ pub struct Display {
     /// Damage tracker for the given display.
     pub damage_tracker: DamageTracker,
 
+    /// Graphics updates from terminals that are no longer drawn (closed tabs).
+    deferred_graphics: Vec<UpdateQueues>,
+
     /// Font size used by the window.
     pub font_size: FontSize,
 
@@ -556,6 +561,7 @@ impl Display {
             frame_timer: FrameTimer::new(),
             raw_window_handle,
             damage_tracker,
+            deferred_graphics: Default::default(),
             glyph_cache,
             hint_state,
             size_info,
@@ -589,6 +595,14 @@ impl Display {
     #[inline]
     pub fn gl_context(&self) -> &PossiblyCurrentContext {
         &self.context
+    }
+
+    /// Queue graphics updates from a terminal that is no longer drawn.
+    ///
+    /// GL objects can only be removed with the context current, so the queues
+    /// are applied at the beginning of the next draw.
+    pub fn defer_graphics_teardown(&mut self, queues: UpdateQueues) {
+        self.deferred_graphics.push(queues);
     }
 
     pub fn make_not_current(&mut self) {
@@ -886,6 +900,9 @@ impl Display {
         }
         terminal.reset_damage();
 
+        // Take the graphics queues while the terminal lock is still held.
+        let graphics_queues = terminal.graphics_take_queues();
+
         // Drop terminal as early as possible to free lock.
         drop(terminal);
 
@@ -911,8 +928,18 @@ impl Display {
         // Make sure this window's OpenGL context is active.
         self.make_current();
 
+        // Apply graphics changes now that the context is current. Queues from
+        // closed tabs are handled here as well, since GL objects can only be
+        // removed with a current context.
+        for queues in
+            std::iter::once(graphics_queues).flatten().chain(self.deferred_graphics.drain(..))
+        {
+            self.renderer.graphics_run_updates(queues);
+        }
+
         self.renderer.clear(&size_info, &config.bg_config(self.window.scale_factor as f32));
         let mut lines = RenderLines::new();
+        let mut graphics_list = RenderList::default();
 
         // Optimize loop hint comparator.
         let has_highlighted_hint =
@@ -949,12 +976,20 @@ impl Display {
                 // Update underline/strikeout.
                 lines.update(&cell);
 
+                // Track the graphics visible in this frame.
+                graphics_list.update(&cell);
+
                 cell
             });
             self.renderer.draw_cells(&size_info, glyph_cache, cells);
         }
 
         let mut rects = lines.rects(&metrics, &size_info);
+
+        // Graphics are drawn after the cell backgrounds and glyphs but before
+        // the UI rects, so text-over-graphic clear holes composite correctly
+        // and overlays (cursor, indicators, tab bar) stay on top.
+        self.renderer.graphics_draw(graphics_list, &size_info);
 
         if let Some(vi_cursor_point) = vi_cursor_point {
             // Indicate vi mode by showing the cursor's position in the top right corner.
