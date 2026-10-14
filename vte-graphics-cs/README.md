@@ -6,7 +6,9 @@ Vendored [`vte-graphics`](https://crates.io/crates/vte-graphics) 0.15.0
 - `handler.hook`/`handler.put`/`handler.unhook` are forwarded to the `Handler`
   implementation. Upstream `vte`'s `Performer` drops DCS payloads with a debug
   log, so Sixel data can not reach the terminal.
-- `Handler::graphics_attribute` receives `CSI ? Pi ; Pa S` (XTSMGRAPHICS).
+- `Handler::graphics_attribute` receives `CSI ? Pi ; Pa S` (XTSMGRAPHICS). The
+  handler receives the raw `Params`, so the optional `Pv` values (used by the
+  `set` operation) are available; `vte-graphics` only forwarded `Pi` and `Pa`.
 - `Handler::osc_unhandled` receives OSC sequences without a dedicated handler
   method, instead of the message being logged inside the parser.
 

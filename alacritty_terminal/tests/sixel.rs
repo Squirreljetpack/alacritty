@@ -1,6 +1,8 @@
 //! Sixel integration tests: DCS payload → parser → grid references → queues.
 
-use alacritty_terminal::event::{Event, EventListener};
+use std::sync::{Arc, Mutex};
+
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::{Config, Term};
@@ -50,11 +52,50 @@ impl EventListener for Mock {
     fn send_event(&self, _event: Event) {}
 }
 
+/// Listener that records the events sent by the terminal, and answers text
+/// area size requests with a fixed window size like the display would.
+#[derive(Clone)]
+struct Capture {
+    events: Arc<Mutex<Vec<Event>>>,
+    size: WindowSize,
+}
+
+impl Capture {
+    fn new() -> Self {
+        let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 10, cell_height: 20 };
+        Self { events: Arc::default(), size }
+    }
+
+    /// Text written back to the application.
+    fn writes(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                Event::PtyWrite(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl EventListener for Capture {
+    fn send_event(&self, event: Event) {
+        let event = match event {
+            Event::TextAreaSizeRequest(format) => Event::PtyWrite(format(self.size)),
+            event => event,
+        };
+
+        self.events.lock().unwrap().push(event);
+    }
+}
+
 fn term() -> Term<Mock> {
     Term::new(Config::default(), &TestSize::new(), Mock)
 }
 
-fn advance(term: &mut Term<Mock>, bytes: &[u8]) {
+fn advance<T: EventListener>(term: &mut Term<T>, bytes: &[u8]) {
     let mut processor: Processor = Processor::new();
     processor.advance(term, bytes);
 }
@@ -138,6 +179,73 @@ fn sixel_overwritten_before_draw_is_dropped() {
     assert!(queues.pending.is_empty());
     assert_eq!(queues.remove_queue.len(), 1);
     assert!(queues.clear_subregions.is_empty());
+}
+
+#[test]
+fn xtsmgraphics_color_registers() {
+    let listener = Capture::new();
+    let mut term = Term::new(Config::default(), &TestSize::new(), listener.clone());
+
+    // Read current, read maximum, set, read back, reset, read back.
+    advance(&mut term, b"\x1b[?1;1S\x1b[?1;4S\x1b[?1;3;256S\x1b[?1;1S\x1b[?1;2S\x1b[?1;1S");
+
+    assert_eq!(
+        listener.writes(),
+        [
+            "\x1b[?1;0;1024S",
+            "\x1b[?1;0;1024S",
+            "\x1b[?1;0;256S",
+            "\x1b[?1;0;256S",
+            "\x1b[?1;0;1024S",
+            "\x1b[?1;0;1024S",
+        ]
+    );
+}
+
+#[test]
+fn xtsmgraphics_geometry() {
+    let listener = Capture::new();
+    let mut term = Term::new(Config::default(), &TestSize::new(), listener.clone());
+
+    // Read maximum, set, read current (text area clamped by the maximum), reset,
+    // read maximum again.
+    advance(&mut term, b"\x1b[?2;4S\x1b[?2;3;100;50S\x1b[?2;1S\x1b[?2;2S\x1b[?2;4S");
+
+    assert_eq!(
+        listener.writes(),
+        [
+            "\x1b[?2;0;4096;4096S",
+            "\x1b[?2;0;100;50S",
+            "\x1b[?2;0;100;50S",
+            "\x1b[?2;0;800;480S",
+            "\x1b[?2;0;4096;4096S",
+        ]
+    );
+}
+
+#[test]
+fn xtsmgraphics_invalid_items() {
+    let listener = Capture::new();
+    let mut term = Term::new(Config::default(), &TestSize::new(), listener.clone());
+
+    // ReGIS geometry, an unknown operation and an unknown item.
+    advance(&mut term, b"\x1b[?3;1S\x1b[?1;9S\x1b[?9;1S");
+
+    assert_eq!(listener.writes(), ["\x1b[?3;1S", "\x1b[?1;2S", "\x1b[?9;1S"]);
+}
+
+#[test]
+fn color_register_limit_is_enforced() {
+    let listener = Capture::new();
+    let mut term = Term::new(Config::default(), &TestSize::new(), listener.clone());
+
+    // Lower the limit below the register used by the graphic.
+    advance(&mut term, b"\x1b[?1;3;2S");
+    advance(&mut term, b"\x1bPq#3;2;100;100;100~\x1b\\");
+
+    // Register 3 is beyond the limit, so the pixels keep the fallback color.
+    let queues = term.graphics_take_queues().unwrap();
+    assert_eq!(&queues.pending[0].pixels[..4], [0, 0, 0, 255]);
 }
 
 #[test]

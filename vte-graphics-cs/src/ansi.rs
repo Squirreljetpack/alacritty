@@ -728,7 +728,9 @@ pub trait Handler {
     fn report_modify_other_keys(&mut self) {}
 
     /// Report a graphics attribute.
-    fn graphics_attribute(&mut self, _: u16, _: u16) {}
+    ///
+    /// Receives the raw parameters of `CSI ? Pi ; Pa ; Pv S` (XTSMGRAPHICS).
+    fn graphics_attribute(&mut self, _: &Params) {}
 
     /// Start of a device control string.
     fn hook(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
@@ -1759,7 +1761,7 @@ where
                 handler.set_scrolling_region(top, bottom);
             },
             ('S', []) => handler.scroll_up(next_param_or(1) as usize),
-            ('S', [b'?']) => handler.graphics_attribute(next_param_or(0), next_param_or(0)),
+            ('S', [b'?']) => handler.graphics_attribute(params),
             ('s', []) => handler.save_cursor_position(),
             ('T', []) => handler.scroll_down(next_param_or(1) as usize),
             ('t', []) => match next_param_or(1) as usize {

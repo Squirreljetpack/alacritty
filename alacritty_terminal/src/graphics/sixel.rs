@@ -19,9 +19,11 @@
 //!   aspect ratio, but multiple implementations always use 1:1, so these
 //!   parameters have no real effect.
 use std::cmp::max;
+use std::fmt::Write;
+use std::sync::Arc;
 use std::{fmt, mem};
 
-use crate::event::EventListener;
+use crate::event::{Event, EventListener};
 use crate::graphics::{
     ColorType, CursorMove, GraphicData, GraphicId, MAX_GRAPHIC_DIMENSIONS, Placement,
     insert_graphic,
@@ -38,6 +40,25 @@ struct ColorRegister(u16);
 
 /// Number of color registers.
 pub const MAX_COLOR_REGISTERS: usize = 1024;
+
+/// Minimum number of color registers that can be configured.
+const MIN_COLOR_REGISTERS: usize = 2;
+
+/// Limits for Sixel graphics, adjustable through XTSMGRAPHICS.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Number of color registers available to a graphic.
+    pub color_registers: usize,
+
+    /// Maximum dimensions of a graphic, in pixels.
+    pub dimensions: [usize; 2],
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { color_registers: MAX_COLOR_REGISTERS, dimensions: MAX_GRAPHIC_DIMENSIONS }
+    }
+}
 
 /// Color register for transparent pixels.
 const REG_TRANSPARENT: ColorRegister = ColorRegister(u16::MAX);
@@ -288,14 +309,17 @@ pub struct Parser {
 
     /// Vertical position of the active sixel.
     y: usize,
+
+    /// Limits in effect when the graphic started.
+    limits: Limits,
 }
 
 impl Parser {
     /// Creates a new parser.
-    pub fn new(params: &Params, shared_palette: Option<Vec<Rgb>>) -> Parser {
+    pub fn new(params: &Params, shared_palette: Option<Vec<Rgb>>, limits: Limits) -> Parser {
         trace!("Start Sixel parser");
 
-        let mut parser = Parser::default();
+        let mut parser = Parser { limits, ..Parser::default() };
 
         // According to the Sixel reference, the second parameter (Ps2) is
         // the background selector. It controls how to show pixels without
@@ -376,7 +400,7 @@ impl Parser {
     fn set_color_register(&mut self, register: ColorRegister, rgb: Rgb) {
         let register = register.0 as usize;
 
-        if register >= MAX_COLOR_REGISTERS {
+        if register >= self.limits.color_registers {
             return;
         }
 
@@ -395,7 +419,7 @@ impl Parser {
             return Ok(());
         }
 
-        if width > MAX_GRAPHIC_DIMENSIONS[0] || height > MAX_GRAPHIC_DIMENSIONS[1] {
+        if width > self.limits.dimensions[0] || height > self.limits.dimensions[1] {
             return Err(Error::TooBigImage { width, height });
         }
 
@@ -525,6 +549,9 @@ impl Parser {
 pub struct Session {
     /// Active parser, if a DCS sequence is in progress.
     parser: Option<Box<Parser>>,
+
+    /// Limits set by the application with XTSMGRAPHICS.
+    limits: Limits,
 }
 
 impl Session {
@@ -534,7 +561,7 @@ impl Session {
     /// mode (1070) is not supported yet, and common encoders emit a full
     /// palette for every image anyway.
     pub fn start(&mut self, params: &Params) {
-        self.parser = Some(Box::new(Parser::new(params, None)));
+        self.parser = Some(Box::new(Parser::new(params, None, self.limits)));
     }
 
     /// Parse a byte from the Sixel data stream (DCS put).
@@ -551,6 +578,102 @@ impl Session {
     pub fn take(&mut self) -> Option<Parser> {
         self.parser.take().map(|parser| *parser)
     }
+
+    /// Runtime limits of the Sixel graphics.
+    pub(crate) fn limits_mut(&mut self) -> &mut Limits {
+        &mut self.limits
+    }
+}
+
+/// Status codes of an XTSMGRAPHICS reply.
+const STATUS_SUCCESS: u16 = 0;
+const STATUS_INVALID_PI: u16 = 1;
+const STATUS_INVALID_PA: u16 = 2;
+
+/// Build the reply for an XTSMGRAPHICS request: `CSI ? Pi ; Ps ; Pv S`.
+fn attribute_response(pi: u16, status: u16, values: &[usize]) -> String {
+    let mut response = format!("\x1b[?{pi};{status}");
+    for value in values {
+        let _ = write!(&mut response, ";{value}");
+    }
+    response.push('S');
+    response
+}
+
+/// Report the current graphic geometry.
+///
+/// The geometry is the text area size, limited by the configured maximum. It
+/// is only known by the display, so the reply is generated asynchronously.
+fn report_geometry<E: EventListener>(limits: [usize; 2], event_proxy: &E) {
+    event_proxy.send_event(Event::TextAreaSizeRequest(Arc::new(move |window_size| {
+        let width = window_size.num_cols as usize * window_size.cell_width as usize;
+        let height = window_size.num_lines as usize * window_size.cell_height as usize;
+
+        let values = [width.min(limits[0]), height.min(limits[1])];
+        attribute_response(2, STATUS_SUCCESS, &values)
+    })));
+}
+
+/// Handle an XTSMGRAPHICS request: `CSI ? Pi ; Pa ; Pv S`.
+///
+/// `Pi` selects the item (1: color registers, 2: graphic geometry) and `Pa` the
+/// operation (1: read, 2: reset, 3: set, 4: read the maximum). ReGIS geometry
+/// (`Pi = 3`) is not supported.
+pub fn attribute<E: EventListener>(params: &Params, limits: &mut Limits, event_proxy: &E) {
+    let mut params_iter = params.iter();
+
+    let pi = params_iter.next().and_then(|param| param.first()).copied().unwrap_or(0);
+    let pa = params_iter.next().and_then(|param| param.first()).copied().unwrap_or(0);
+
+    let mut values = params_iter.filter_map(|param| param.first()).copied();
+    let first_value = values.next().unwrap_or(0) as usize;
+    let second_value = values.next().unwrap_or(0) as usize;
+
+    let (status, reply) = match (pi, pa) {
+        // Color registers.
+        (1, 1) => (STATUS_SUCCESS, vec![limits.color_registers]),
+        (1, 2) => {
+            // Dropping the palettes is a no-op for now: every graphic is
+            // decoded with a fresh palette. This has to clear the shared
+            // palette once mode 1070 is implemented.
+            limits.color_registers = MAX_COLOR_REGISTERS;
+            (STATUS_SUCCESS, vec![limits.color_registers])
+        },
+        (1, 3) => {
+            limits.color_registers = first_value.clamp(MIN_COLOR_REGISTERS, MAX_COLOR_REGISTERS);
+            (STATUS_SUCCESS, vec![limits.color_registers])
+        },
+        (1, 4) => (STATUS_SUCCESS, vec![MAX_COLOR_REGISTERS]),
+
+        // Graphic geometry.
+        (2, 1) => {
+            report_geometry(limits.dimensions, event_proxy);
+            return;
+        },
+        (2, 2) => {
+            limits.dimensions = MAX_GRAPHIC_DIMENSIONS;
+            report_geometry(limits.dimensions, event_proxy);
+            return;
+        },
+        (2, 3) => {
+            limits.dimensions = [
+                first_value.clamp(1, MAX_GRAPHIC_DIMENSIONS[0]),
+                second_value.clamp(1, MAX_GRAPHIC_DIMENSIONS[1]),
+            ];
+            report_geometry(limits.dimensions, event_proxy);
+            return;
+        },
+        (2, 4) => (STATUS_SUCCESS, limits.dimensions.to_vec()),
+
+        // Known item, unknown operation.
+        (1 | 2, _) => (STATUS_INVALID_PA, Vec::new()),
+
+        // ReGIS geometry and unknown items.
+        _ => (STATUS_INVALID_PI, Vec::new()),
+    };
+
+    let response = attribute_response(pi, status, &reply);
+    event_proxy.send_event(Event::PtyWrite(response));
 }
 
 /// Finish a parsed Sixel graphic and insert it into the grid.
@@ -823,7 +946,8 @@ mod tests {
 
     #[test]
     fn session_lifecycle() {
-        let mut session = Session { parser: Some(Box::new(Parser::default())) };
+        let mut session =
+            Session { parser: Some(Box::new(Parser::default())), ..Default::default() };
 
         // `take` removes the parser.
         assert!(session.take().is_some());

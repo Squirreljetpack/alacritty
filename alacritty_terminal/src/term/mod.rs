@@ -1301,6 +1301,12 @@ impl<T: EventListener> Handler for Term<T> {
         }
     }
 
+    /// Report a graphics attribute (XTSMGRAPHICS).
+    #[inline]
+    fn graphics_attribute(&mut self, params: &Params) {
+        sixel::attribute(params, self.sixel.limits_mut(), &self.event_proxy);
+    }
+
     /// Start of a device control string.
     fn hook(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         match (action, intermediates) {
