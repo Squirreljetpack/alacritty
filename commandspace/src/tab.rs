@@ -53,7 +53,10 @@ impl TabRect {
     }
 
     pub fn contains_close(&self, x: f32, y: f32) -> bool {
-        x >= self.close_x && x < self.close_x + self.close_width && y >= self.close_y && y < self.close_y + self.close_height
+        x >= self.close_x
+            && x < self.close_x + self.close_width
+            && y >= self.close_y
+            && y < self.close_y + self.close_height
     }
 }
 
@@ -212,19 +215,12 @@ impl Tab {
     /// Display title for the tab bar.
     pub fn display_title(&self) -> &str {
         let title = self.title.trim();
-        if title.is_empty() {
-            "Commandspace"
-        } else {
-            title
-        }
+        if title.is_empty() { "Commandspace" } else { title }
     }
 
     /// Header metadata for tab bar rendering.
     pub fn header(&self) -> TabHeader {
-        TabHeader {
-            pinned: self.pinned,
-            title: self.display_title().to_string(),
-        }
+        TabHeader { pinned: self.pinned, title: self.display_title().to_string() }
     }
 }
 

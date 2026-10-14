@@ -87,11 +87,20 @@ expr_as_path_fn!(alacritty_config_path, config_dir().join("alacritty.dev.toml"))
 #[cfg(not(debug_assertions))]
 expr_as_path_fn!(alacritty_config_path, config_dir().join("alacritty.toml"));
 
+/// The default program bundled into the app, resolved relative to the running executable.
+pub fn bundled_fzs_path() -> Option<PathBuf> {
+    // CommandSpace.app/Contents/MacOS/commandspace -> CommandSpace.app/Contents/Resources/bin/fzs
+    let exe = std::env::current_exe().ok()?;
+    let fzs = exe.parent()?.parent()?.join("Resources").join("bin").join("fzs");
+    fzs.is_file().then_some(fzs)
+}
+
 pub fn maybe_fzs_path() -> Option<PathBuf> {
     // return a cached (static) result
     // in app, the path should be fixed.
     // non_app usage is not a priority so we just use which.
-    which::which("fzs").map_err(|e| eprintln!("{e}")).ok()
+    bundled_fzs_path()
+        .or_else(|| which::which("fzs").map_err(|e| eprintln!("{e}")).ok())
 }
 
 expr_as_path_fn!(

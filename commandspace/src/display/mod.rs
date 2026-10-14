@@ -275,7 +275,8 @@ impl SizeInfo<f32> {
     ) -> SizeInfo {
         if dynamic_padding {
             padding_x = Self::dynamic_padding(padding_x.floor(), width, cell_width);
-            padding_y = Self::dynamic_padding(padding_y.floor(), height - tab_bar_height, cell_height);
+            padding_y =
+                Self::dynamic_padding(padding_y.floor(), height - tab_bar_height, cell_height);
         }
 
         let lines = (height - tab_bar_height - 2. * padding_y) / cell_height;
@@ -1092,11 +1093,12 @@ impl Display {
         }
 
         // Draw tab bar if active.
-        let tab_rects = if let Some((tabs_slice, active_tab_index, hovered_tab, hovered_close)) = tabs {
-            self.draw_tab_bar(config, tabs_slice, active_tab_index, hovered_tab, hovered_close)
-        } else {
-            Vec::new()
-        };
+        let tab_rects =
+            if let Some((tabs_slice, active_tab_index, hovered_tab, hovered_close)) = tabs {
+                self.draw_tab_bar(config, tabs_slice, active_tab_index, hovered_tab, hovered_close)
+            } else {
+                Vec::new()
+            };
 
         // Notify winit that we're about to present.
         self.window.pre_present_notify();
@@ -1768,16 +1770,7 @@ mod tests {
 
         // Case 1: Tall rectangle with rounded top corners
         Display::push_top_rounded_rect(
-            &mut rects,
-            0.0,
-            0.0,
-            200.0,
-            50.0,
-            10.0,
-            true,
-            true,
-            color,
-            1.0,
+            &mut rects, 0.0, 0.0, 200.0, 50.0, 10.0, true, true, color, 1.0,
         );
 
         // 10 slice rects for the curve (dy = 0..10) + 1 mid rect (mid_h = 40.0)
@@ -1796,16 +1789,8 @@ mod tests {
         // Should NOT clamp radius to 4.0; should compute exact subpixel curve for top 4px
         rects.clear();
         Display::push_top_rounded_rect(
-            &mut rects,
-            0.0,
-            0.0,
-            200.0,
-            4.0,
-            24.0,
-            true,
-            false, // round left only
-            color,
-            1.0,
+            &mut rects, 0.0, 0.0, 200.0, 4.0, 24.0, true, false, // round left only
+            color, 1.0,
         );
 
         assert_eq!(rects.len(), 4);

@@ -18,21 +18,26 @@ mod unix_autostart {
     }
 
     pub fn set_start_at_login(enable: bool) -> Result<(), String> {
-        let path = autostart_file_path().ok_or_else(|| "Failed to locate user config directory".to_string())?;
+        let path = autostart_file_path()
+            .ok_or_else(|| "Failed to locate user config directory".to_string())?;
 
         if enable {
-            let exe = std::env::current_exe().map_err(|e| format!("Failed to get executable path: {e}"))?;
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Failed to get executable path: {e}"))?;
             let exe_str = format!("Exec=\"{}\"", exe.to_string_lossy());
             let content = DESKTOP_TEMPLATE
                 .replace("Exec=commandspace", &exe_str)
                 .replace("TryExec=commandspace\n", "");
 
             if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("Failed to create autostart directory: {e}"))?;
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create autostart directory: {e}"))?;
             }
-            fs::write(&path, content).map_err(|e| format!("Failed to write autostart desktop entry: {e}"))?;
+            fs::write(&path, content)
+                .map_err(|e| format!("Failed to write autostart desktop entry: {e}"))?;
         } else if path.exists() {
-            fs::remove_file(&path).map_err(|e| format!("Failed to remove autostart desktop entry: {e}"))?;
+            fs::remove_file(&path)
+                .map_err(|e| format!("Failed to remove autostart desktop entry: {e}"))?;
         }
 
         Ok(())
@@ -44,8 +49,8 @@ pub use unix_autostart::{is_enabled, set_start_at_login};
 
 #[cfg(windows)]
 mod windows_autostart {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
     use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const APP_NAME: &str = "CommandSpace";
@@ -59,7 +64,8 @@ mod windows_autostart {
     }
 
     pub fn set_start_at_login(enable: bool) -> Result<(), String> {
-        let current_exe = std::env::current_exe().map_err(|e| format!("Failed to get executable path: {e}"))?;
+        let current_exe =
+            std::env::current_exe().map_err(|e| format!("Failed to get executable path: {e}"))?;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
         if enable {

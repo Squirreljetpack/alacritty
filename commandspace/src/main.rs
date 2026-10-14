@@ -27,9 +27,9 @@ use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 
 use alacritty_terminal::tty;
 
+pub mod autostart;
 mod cli;
 mod clipboard;
-pub mod autostart;
 pub use commandspace_config as config;
 use commandspace_config::paths;
 mod daemon;
@@ -213,7 +213,7 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
 
     // Setup automatic RAII cleanup for our files.
     let log_cleanup = log_file.filter(|_| !config.debug.persistent_logging);
-    let _files = TemporaryFiles { log_file: log_cleanup };
+    let mut files = TemporaryFiles { log_file: log_cleanup };
 
     // hotkey manager
     let (hotkey_tx, hotkey_rx) = tokio::sync::watch::channel(global_bindings.0);
@@ -228,6 +228,18 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     let result = processor.run(window_event_loop);
 
     info!("Goodbye");
+
+    if let Err(err) = &result {
+        log::error!("{err}");
+
+        #[cfg(target_os = "macos")]
+        macos::show_error_alert("Commandspace failed to start", &err.to_string());
+
+        // Exiting with an error is exactly when the log is most useful, so keep it around.
+        if let Some(log_file) = files.log_file.take() {
+            log::error!("Log file kept at {}", log_file.display());
+        }
+    }
 
     result
 }

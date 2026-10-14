@@ -2,23 +2,15 @@ TARGET = commandspace
 
 ASSETS_DIR = extra
 RELEASE_DIR = target/release
-MANPAGE = $(ASSETS_DIR)/man/alacritty.1.scd
-MANPAGE-MSG = $(ASSETS_DIR)/man/alacritty-msg.1.scd
-MANPAGE-CONFIG = $(ASSETS_DIR)/man/alacritty.5.scd
-MANPAGE-CONFIG-BINDINGS = $(ASSETS_DIR)/man/alacritty-bindings.5.scd
-TERMINFO = $(ASSETS_DIR)/alacritty.info
-COMPLETIONS_DIR = $(ASSETS_DIR)/completions
-COMPLETIONS = $(COMPLETIONS_DIR)/_alacritty \
-	$(COMPLETIONS_DIR)/alacritty.bash \
-	$(COMPLETIONS_DIR)/alacritty.fish
+TERMINFO = $(ASSETS_DIR)/commandspace.info
 
 APP_NAME = CommandSpace.app
-APP_TEMPLATE = $(ASSETS_DIR)/osx/Alacritty.app
+APP_TEMPLATE = $(ASSETS_DIR)/osx/CommandSpace.app
 APP_DIR = $(RELEASE_DIR)/osx
 APP_BINARY = $(RELEASE_DIR)/$(TARGET)
 APP_BINARY_DIR = $(APP_DIR)/$(APP_NAME)/Contents/MacOS
 APP_EXTRAS_DIR = $(APP_DIR)/$(APP_NAME)/Contents/Resources
-APP_COMPLETIONS_DIR = $(APP_EXTRAS_DIR)/completions
+APP_FZS_DIR = $(APP_EXTRAS_DIR)/bin
 
 DMG_NAME = CommandSpace.dmg
 DMG_DIR = $(RELEASE_DIR)/osx
@@ -47,17 +39,14 @@ $(APP_NAME)-%: $(TARGET)-%
 	@rm -rf $(APP_DIR)/$(APP_NAME)
 	@mkdir -p $(APP_DIR)
 	@cp -fRp $(APP_TEMPLATE) $(APP_DIR)
-	@mv $(APP_DIR)/Alacritty.app $(APP_DIR)/$(APP_NAME)
 	@mkdir -p $(APP_BINARY_DIR)
 	@mkdir -p $(APP_EXTRAS_DIR)
-	@mkdir -p $(APP_COMPLETIONS_DIR)
-	@# @scdoc < $(MANPAGE) | gzip -c > $(APP_EXTRAS_DIR)/alacritty.1.gz
-	@# @scdoc < $(MANPAGE-MSG) | gzip -c > $(APP_EXTRAS_DIR)/alacritty-msg.1.gz
-	@# @scdoc < $(MANPAGE-CONFIG) | gzip -c > $(APP_EXTRAS_DIR)/alacritty.5.gz
-	@# @scdoc < $(MANPAGE-CONFIG-BINDINGS) | gzip -c > $(APP_EXTRAS_DIR)/alacritty-bindings.5.gz
 	@# @tic -xe alacritty,alacritty-direct -o $(APP_EXTRAS_DIR) $(TERMINFO)
 	@cp -fp $(APP_BINARY) $(APP_BINARY_DIR)
-	@cp -fp $(COMPLETIONS) $(APP_COMPLETIONS_DIR)
+	@mkdir -p $(APP_FZS_DIR)
+	@fzs_path="$$(./scripts/fzs-path.sh)"; \
+		if [ -z "$$fzs_path" ]; then echo "error: failed to resolve the fzs binary" >&2; exit 1; fi; \
+		cp -fp "$$fzs_path" "$(APP_FZS_DIR)/fzs"
 	@touch -r "$(APP_BINARY)" "$(APP_DIR)/$(APP_NAME)"
 	@codesign --remove-signature "$(APP_DIR)/$(APP_NAME)"
 	@codesign --force --deep --sign - --entitlements "$(ASSETS_DIR)/osx/CommandSpace.entitlements" "$(APP_DIR)/$(APP_NAME)"

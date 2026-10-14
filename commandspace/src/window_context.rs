@@ -212,7 +212,7 @@ impl WindowContext {
 
     #[inline]
     pub fn is_tab_bar_temporarily_visible(&self) -> bool {
-        self.tab_bar_visible_until.map_or(false, |deadline| Instant::now() < deadline)
+        self.tab_bar_visible_until.is_some_and(|deadline| Instant::now() < deadline)
     }
 
     /// Briefly show the tab bar when a tab action occurs (create/close/switch).
@@ -398,7 +398,7 @@ impl WindowContext {
             let proxy = self.proxy.clone();
             self.active_tab_mut().replace_pty(window_id, &config, &size_info, proxy)?;
         } else {
-            let has_ephemeral = self.tabs.last().map_or(false, |t| !t.pinned);
+            let has_ephemeral = self.tabs.last().is_some_and(|t| !t.pinned);
             if has_ephemeral {
                 let idx = self.tabs.len() - 1;
                 self.active_tab_index = idx;
@@ -477,7 +477,6 @@ impl WindowContext {
             self.display.window.set_title(self.config.window.identity.title.clone());
         }
 
-
         // Update cursor blinking.
         let event = Event::new(TerminalEvent::CursorBlinkingChange.into(), None);
         self.event_queue.push(event.into());
@@ -514,18 +513,10 @@ impl WindowContext {
         let terminal_lock = terminal.lock();
 
         let is_visible = self.tab_bar_visible();
-        let tab_headers: Option<Vec<_>> = if is_visible {
-            Some(self.tabs.iter().map(|t| t.header()).collect())
-        } else {
-            None
-        };
+        let tab_headers: Option<Vec<_>> =
+            if is_visible { Some(self.tabs.iter().map(|t| t.header()).collect()) } else { None };
         let tabs_info = tab_headers.as_ref().map(|headers| {
-            (
-                headers.as_slice(),
-                self.active_tab_index,
-                self.hovered_tab,
-                self.hovered_close,
-            )
+            (headers.as_slice(), self.active_tab_index, self.hovered_tab, self.hovered_close)
         });
         self.tab_rects = self.display.draw(
             terminal_lock,
@@ -603,7 +594,9 @@ impl WindowContext {
                             }
                         }
 
-                        if self.hovered_tab != new_hovered_tab || self.hovered_close != new_hovered_close {
+                        if self.hovered_tab != new_hovered_tab
+                            || self.hovered_close != new_hovered_close
+                        {
                             self.hovered_tab = new_hovered_tab;
                             self.hovered_close = new_hovered_close;
                             self.dirty = true;
@@ -635,9 +628,12 @@ impl WindowContext {
                         self.display.window.request_redraw();
                     }
                 },
-                WinitEvent::WindowEvent(WindowEvent::PointerButton { state, position, button, .. })
-                    if is_interactive =>
-                {
+                WinitEvent::WindowEvent(WindowEvent::PointerButton {
+                    state,
+                    position,
+                    button,
+                    ..
+                }) if is_interactive => {
                     let (x, y) = (position.x as f32, position.y as f32);
                     if y < trigger_height {
                         if *state == ElementState::Pressed {
@@ -650,7 +646,10 @@ impl WindowContext {
                                             && mouse_button == MouseButton::Left
                                         {
                                             if self.close_tab_at(tab_rect.tab_index) {
-                                                self.proxy.send_event(Event::new(crate::event::EventType::Quit, None));
+                                                self.proxy.send_event(Event::new(
+                                                    crate::event::EventType::Quit,
+                                                    None,
+                                                ));
                                             }
                                             return;
                                         } else if mouse_button == MouseButton::Left {
@@ -658,7 +657,10 @@ impl WindowContext {
                                             return;
                                         } else if mouse_button == MouseButton::Middle {
                                             if self.close_tab_at(tab_rect.tab_index) {
-                                                self.proxy.send_event(Event::new(crate::event::EventType::Quit, None));
+                                                self.proxy.send_event(Event::new(
+                                                    crate::event::EventType::Quit,
+                                                    None,
+                                                ));
                                             }
                                             return;
                                         }

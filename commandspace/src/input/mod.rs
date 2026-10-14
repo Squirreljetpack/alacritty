@@ -1098,7 +1098,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
         // Compute the height of the scrolling areas.
         let end_top = max(min_height, size.padding_y_top() as i32);
-        let text_area_bottom = size.padding_y_top() + size.screen_lines() as f32 * size.cell_height();
+        let text_area_bottom =
+            size.padding_y_top() + size.screen_lines() as f32 * size.cell_height();
         let start_bottom = min(size.height() as i32 - min_height, text_area_bottom as i32);
 
         // Get distance from closest window boundary.

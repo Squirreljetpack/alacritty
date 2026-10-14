@@ -99,12 +99,7 @@ pub trait TextRenderer<'a> {
     }
 
     /// Resize the text rendering for tab bar with 1:1 pixel scale to eliminate blurriness.
-    fn resize_tab_bar(
-        &self,
-        window_width: f32,
-        tab_bar_height: f32,
-        y_offset: f32,
-    ) {
+    fn resize_tab_bar(&self, window_width: f32, tab_bar_height: f32, y_offset: f32) {
         unsafe {
             let program = self.program();
             gl::UseProgram(program.id());
@@ -226,7 +221,6 @@ pub trait TextRenderApi<T: TextRenderBatch>: LoadGlyph {
         self.add_render_item(&cell, &glyph, size_info);
     }
 }
-
 
 pub trait TextShader {
     fn id(&self) -> GLuint;

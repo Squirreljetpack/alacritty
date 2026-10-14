@@ -141,7 +141,7 @@ pub enum TrayError {
 
 fn load_icon() -> tray_icon::Icon {
     // Include the PNG bytes at compile time
-    const ICON_BYTES: &[u8] = include_bytes!("../extra/logo/compat/alacritty-term.png");
+    const ICON_BYTES: &[u8] = include_bytes!("../extra/logo/commandspace-64.png");
 
     // Decode the image
     let image = image::load_from_memory(ICON_BYTES).expect("Failed to decode icon").into_rgba8();

@@ -19,14 +19,11 @@ pub fn load(options: &mut Options) -> (AlacrittyConfig, Config, ServerConfig) {
         load_type_or_default(alacritty_config_path(), Some(LOG_TARGET_CONFIG), |s| {
             toml::from_str(s)
         });
-    let cfg: Config = load_type_or_default(config_path(), Some(LOG_TARGET_CONFIG), |s| {
-        toml::from_str(s)
-    });
+    let cfg: Config =
+        load_type_or_default(config_path(), Some(LOG_TARGET_CONFIG), |s| toml::from_str(s));
 
     let cb_cfg: mm_clipboard_config::Config =
-        load_type_or_default(cb_config_path(), Some(LOG_TARGET_CONFIG), |s| {
-            toml::from_str(s)
-        });
+        load_type_or_default(cb_config_path(), Some(LOG_TARGET_CONFIG), |s| toml::from_str(s));
 
     // cfg.alacritty remains in the main cfg
     let mut alacritty_cfg = specific_into_alacritty_config(specific_cfg, cfg.alacritty.clone());
@@ -37,18 +34,17 @@ pub fn load(options: &mut Options) -> (AlacrittyConfig, Config, ServerConfig) {
     (alacritty_cfg, cfg, cb_cfg.server)
 }
 
-pub fn try_load_ui_config(options: &Options) -> Option<(AlacrittyConfig, GlobalBindings, bool)> {
+pub fn try_load_ui_config(
+    options: &Options,
+) -> Result<(AlacrittyConfig, GlobalBindings, bool), String> {
     let specific_cfg: AlacrittyConfigSpecific = if alacritty_config_path().exists() {
-        load_type(alacritty_config_path(), |s| toml::from_str(s))
-                .inspect_err(|err| log::error!(target: LOG_TARGET_CONFIG, "{err}"))
-                .ok()?
+        load_type(alacritty_config_path(), |s| toml::from_str(s)).map_err(|err| err.to_string())?
     } else {
         Default::default()
     };
 
-    let mut cfg: Config = load_type(config_path(), |s| toml::from_str(s))
-        .inspect_err(|err| log::error!(target: LOG_TARGET_CONFIG, "{err}"))
-        .ok()?;
+    let mut cfg: Config =
+        load_type(config_path(), |s| toml::from_str(s)).map_err(|err| err.to_string())?;
 
     let mut alacritty_cfg = specific_into_alacritty_config(specific_cfg, cfg.alacritty);
 
@@ -57,7 +53,7 @@ pub fn try_load_ui_config(options: &Options) -> Option<(AlacrittyConfig, GlobalB
 
     cfg.bindings.0.insert(cfg.bindings.1, GlobalAction::Window(WindowAction::Toggle));
 
-    Some((alacritty_cfg, cfg.bindings, cfg.misc.start_at_login))
+    Ok((alacritty_cfg, cfg.bindings, cfg.misc.start_at_login))
 }
 
 pub fn specific_into_alacritty_config(

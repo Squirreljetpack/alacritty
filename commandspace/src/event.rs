@@ -97,6 +97,10 @@ pub struct Processor {
     tray: Option<Tray>,
     initial_window_error: Rc<Cell<Option<Box<dyn Error>>>>,
     windows: HashMap<WindowId, WindowContext, RandomState>,
+    /// Messages logged before any window existed, replayed into the first window.
+    pending_messages: Vec<Message>,
+    /// Whether the last config reload failed, so repeated failures are only reported once.
+    config_reload_failed: bool,
     proxy: EventLoopProxy,
     user_events_rx: Receiver<Event>,
     gl_config: Option<GlutinConfig>,
@@ -141,6 +145,8 @@ impl Processor {
             config: Rc::new(config),
             clipboard,
             windows: Default::default(),
+            pending_messages: Default::default(),
+            config_reload_failed: false,
             config_monitor,
             extra,
         }
@@ -162,9 +168,11 @@ impl Processor {
         )?;
 
         self.gl_config = Some(window_context.display.gl_context().config());
-        self.windows.insert(window_context.id(), window_context);
+        let window_id = window_context.id();
+        self.windows.insert(window_id, window_context);
 
         self.record_window();
+        self.flush_pending_messages(window_id);
 
         Ok(())
     }
@@ -183,13 +191,30 @@ impl Processor {
             self.config.clone(),
         )?;
 
-        self.windows.insert(window_context.id(), window_context);
+        let window_id = window_context.id();
+        self.windows.insert(window_id, window_context);
 
         self.record_window();
+        self.flush_pending_messages(window_id);
 
         Ok(())
     }
 
+    /// Remove a window, returning focus to the application it was covering.
+    ///
+    /// Windows that disappear on their own, like when the program in the last tab exits, never pass
+    /// through a hide, so focus has to be handed back here.
+    fn remove_window(&mut self, window_id: &WindowId) {
+        let Some(mut window_context) = self.windows.remove(window_id) else {
+            return;
+        };
+
+        if window_context.display.visible {
+            window_context.display.hide();
+        }
+
+        self.scheduler.unschedule_window(window_context.id());
+    }
     /// Record that a terminal window has been opened.
     fn record_window(&self) {
         let path = &self.extra.stats_path;
@@ -198,6 +223,40 @@ impl Processor {
             load_type_or_default(path, Some(LOG_TARGET_CONFIG), |s| toml::from_str(s));
         stats.record_window();
         stats.save(path);
+    }
+
+    /// Replay messages logged before a window existed, so startup errors are not lost.
+    fn flush_pending_messages(&mut self, window_id: WindowId) {
+        if self.pending_messages.is_empty() {
+            return;
+        }
+
+        let messages = mem::take(&mut self.pending_messages);
+        let Some(window_context) = self.windows.get_mut(&window_id) else { return };
+
+        for message in messages {
+            if !window_context.message_buffer.is_queued(&message) {
+                window_context.message_buffer.push(message);
+            }
+        }
+
+        window_context.display.pending_update.dirty = true;
+        if window_context.display.window.has_frame {
+            window_context.display.window.request_redraw();
+        }
+    }
+
+    /// Drop stale config diagnostics from every message bar.
+    fn clear_config_messages(&mut self) {
+        self.pending_messages
+            .retain(|message| message.target().map(String::as_str) != Some(LOG_TARGET_CONFIG));
+
+        for window_context in self.windows.values_mut() {
+            if !window_context.message_buffer.is_empty() {
+                window_context.message_buffer.remove_target(LOG_TARGET_CONFIG);
+                window_context.display.pending_update.dirty = true;
+            }
+        }
     }
 
     /// Run the event loop.
@@ -348,32 +407,41 @@ impl ApplicationHandler for Processor {
                 (EventType::ConfigReload, _) => {
                     _dbg!("Recieved config update");
 
-                    // Clear config logs from message bar for all terminals.
-                    for window_context in self.windows.values_mut() {
-                        if !window_context.message_buffer.is_empty() {
-                            window_context.message_buffer.remove_target(LOG_TARGET_CONFIG);
-                            window_context.display.pending_update.dirty = true;
-                        }
-                    }
-
                     // Load config and update each terminal.
-                    if let Some((config, bindings, start_at_login)) =
-                        try_load_ui_config(&self.cli_options)
-                    {
-                        _dbg!(&config);
+                    match try_load_ui_config(&self.cli_options) {
+                        Ok((config, bindings, start_at_login)) => {
+                            self.config_reload_failed = false;
+                            _dbg!(&config);
 
-                        self.config = Rc::new(config);
+                            // Clear config logs from message bar for all terminals.
+                            self.clear_config_messages();
 
-                        for window_context in self.windows.values_mut() {
-                            window_context.update_config(self.config.clone());
-                        }
+                            self.config = Rc::new(config);
 
-                        let _ = self.extra.hotkey_tx.send_replace(bindings.0);
+                            for window_context in self.windows.values_mut() {
+                                window_context.update_config(self.config.clone());
+                            }
 
-                        if let Err(err) = crate::autostart::set_start_at_login(start_at_login) {
-                            log::warn!("Failed to update start at login on config reload: {err}");
-                        }
-                    };
+                            let _ = self.extra.hotkey_tx.send_replace(bindings.0);
+
+                            if let Err(err) = crate::autostart::set_start_at_login(start_at_login) {
+                                log::warn!(
+                                    "Failed to update start at login on config reload: {err}"
+                                );
+                            }
+                        },
+                        Err(err) => {
+                            // Only report the first failure, so repeatedly reloading a broken
+                            // config does not keep re-adding the same message.
+                            if !self.config_reload_failed {
+                                self.config_reload_failed = true;
+                                log::warn!(
+                                    target: LOG_TARGET_CONFIG,
+                                    "Config reload skipped, invalid configuration: {err}"
+                                );
+                            }
+                        },
+                    }
                 },
                 // Create a new terminal window.
                 (EventType::CreateWindow, _) => {
@@ -413,7 +481,10 @@ impl ApplicationHandler for Processor {
                     let Some((_id, window_context)) = self.windows.iter_mut().next() else {
                         if matches!(
                             action,
-                            WindowAction::Toggle | WindowAction::Focus | WindowAction::Reinitialize | WindowAction::CreateTab
+                            WindowAction::Toggle
+                                | WindowAction::Focus
+                                | WindowAction::Reinitialize
+                                | WindowAction::CreateTab
                         ) {
                             self.proxy.send_event(Event::new(EventType::CreateWindow, None));
                         }
@@ -491,27 +562,34 @@ impl ApplicationHandler for Processor {
                             let should_close = window_context.close_active_tab();
                             if should_close && !window_context.display.window.hold {
                                 let id = window_context.id();
-                                let window_context = self.windows.remove(&id).unwrap();
-                                self.scheduler.unschedule_window(window_context.id());
+                                self.remove_window(&id);
                             }
                         },
                         WindowAction::Quit => {
-                            self.scheduler.unschedule_window(window_context.id());
-                            // let id = id.clone();
-                            // self.windows.remove(&id);
-                            self.windows.clear();
+                            let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+                            for id in ids {
+                                self.remove_window(&id);
+                            }
                         },
                     }
                 },
 
                 (EventType::Terminal(TerminalEvent::Exit), None) => {
-                    for (_, window_context) in self.windows.drain() {
-                        self.scheduler.unschedule_window(window_context.id());
+                    let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+                    for id in ids {
+                        self.remove_window(&id);
                     }
                 },
 
                 (EventType::Quit, _) => {
                     event_loop.exit();
+                },
+
+                // Buffer messages logged before any window exists, they are replayed on creation.
+                (EventType::Message(message), None) if self.windows.is_empty() => {
+                    if !self.pending_messages.contains(&message) {
+                        self.pending_messages.push(message);
+                    }
                 },
 
                 // Forward event to all windows.
@@ -559,8 +637,7 @@ impl ApplicationHandler for Processor {
                         };
 
                         if should_close && !window_context.display.window.hold {
-                            let window_context = self.windows.remove(window_id).unwrap();
-                            self.scheduler.unschedule_window(window_context.id());
+                            self.remove_window(window_id);
                         }
                     }
                 },
@@ -1965,7 +2042,8 @@ impl Mouse {
         let col = self.x.saturating_sub(size.padding_x() as usize) / (size.cell_width() as usize);
         let col = min(Column(col), size.last_column());
 
-        let line = self.y.saturating_sub(size.padding_y_top() as usize) / (size.cell_height() as usize);
+        let line =
+            self.y.saturating_sub(size.padding_y_top() as usize) / (size.cell_height() as usize);
         let line = min(line, size.bottommost_line().0 as usize);
 
         term::viewport_to_point(display_offset, Point::new(line, col))

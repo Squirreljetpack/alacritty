@@ -28,9 +28,9 @@ pub fn set_start_at_login(enable: bool) -> Result<(), String> {
             }
         } else {
             if current_status == SMAppServiceStatus::Enabled {
-                service
-                    .unregisterAndReturnError()
-                    .map_err(|e| format!("Failed to unregister login item via SMAppService: {e}"))?;
+                service.unregisterAndReturnError().map_err(|e| {
+                    format!("Failed to unregister login item via SMAppService: {e}")
+                })?;
             }
         }
     }

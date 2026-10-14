@@ -44,7 +44,14 @@ pub fn push_rounded_rect(
         let slice_w = width - 2.0 * dx;
         if slice_w > 0.0 {
             rects.push(RenderRect::new(x + dx, y + dy_f, slice_w, 1.0, color, alpha));
-            rects.push(RenderRect::new(x + dx, y + height - 1.0 - dy_f, slice_w, 1.0, color, alpha));
+            rects.push(RenderRect::new(
+                x + dx,
+                y + height - 1.0 - dy_f,
+                slice_w,
+                1.0,
+                color,
+                alpha,
+            ));
         }
     }
     let mid_y = y + r_steps as f32;
@@ -184,11 +191,7 @@ pub fn draw_tab_bar(
     );
 
     // 2. Subtle bar contrast tint across entire tab bar
-    let bar_tint = if is_dark {
-        Rgb::new(0, 0, 0)
-    } else {
-        Rgb::new(255, 255, 255)
-    };
+    let bar_tint = if is_dark { Rgb::new(0, 0, 0) } else { Rgb::new(255, 255, 255) };
     push_top_rounded_rect(
         &mut rects,
         start_x,
@@ -206,16 +209,11 @@ pub fn draw_tab_bar(
     rects.push(RenderRect::new(start_x, start_y + tab_bar_height - 1.0, bar_width, 1.0, fg, 0.12));
 
     // Close button sizing
-    let close_size = ((tab_bar_height * 0.62).round()).clamp(
-        18.0 * scale_factor,
-        (tab_bar_height - 6.0 * scale_factor).max(16.0 * scale_factor),
-    );
+    let close_size = ((tab_bar_height * 0.62).round())
+        .clamp(18.0 * scale_factor, (tab_bar_height - 6.0 * scale_factor).max(16.0 * scale_factor));
     let close_radius = (close_size * 0.22).round().max(3.0 * scale_factor);
-    let close_hover_bg = if is_dark {
-        lerp_rgb(bg, fg, 0.22)
-    } else {
-        lerp_rgb(bg, Rgb::new(0, 0, 0), 0.15)
-    };
+    let close_hover_bg =
+        if is_dark { lerp_rgb(bg, fg, 0.22) } else { lerp_rgb(bg, Rgb::new(0, 0, 0), 0.15) };
 
     let style = config.tabs.style;
     let is_segmented = matches!(style, commandspace_config::tab::TabStyle::Segmented);
@@ -229,11 +227,8 @@ pub fn draw_tab_bar(
         } else {
             lerp_rgb(bg, Rgb::new(255, 255, 255), 0.85)
         };
-        let hover_bg = if is_dark {
-            lerp_rgb(bg, fg, 0.04)
-        } else {
-            lerp_rgb(bg, Rgb::new(0, 0, 0), 0.04)
-        };
+        let hover_bg =
+            if is_dark { lerp_rgb(bg, fg, 0.04) } else { lerp_rgb(bg, Rgb::new(0, 0, 0), 0.04) };
 
         for (i, _) in tabs.iter().enumerate() {
             let x = start_x + i as f32 * tab_width;
@@ -361,22 +356,21 @@ pub fn draw_tab_bar(
         let total_gaps = (tabs.len().saturating_sub(1)) as f32 * tab_gap;
         let max_tab_width = 260.0 * scale_factor;
         let min_tab_width = 80.0 * scale_factor;
-        let tab_width = ((available_width - total_gaps) / num_tabs).clamp(min_tab_width, max_tab_width);
+        let tab_width =
+            ((available_width - total_gaps) / num_tabs).clamp(min_tab_width, max_tab_width);
 
         let pill_margin_y = start_y + 4.0 * scale_factor;
         let pill_h = (tab_bar_height - 2.0 * 4.0 * scale_factor).max(20.0);
-        let pill_radius = (if config.tabs.radius > 0.0 { config.tabs.radius } else { 6.0 }) * scale_factor;
+        let pill_radius =
+            (if config.tabs.radius > 0.0 { config.tabs.radius } else { 6.0 }) * scale_factor;
 
         let active_pill_bg = if is_dark {
             lerp_rgb(bg, fg, 0.14)
         } else {
             lerp_rgb(bg, Rgb::new(255, 255, 255), 0.75)
         };
-        let hover_pill_bg = if is_dark {
-            lerp_rgb(bg, fg, 0.08)
-        } else {
-            lerp_rgb(bg, Rgb::new(0, 0, 0), 0.06)
-        };
+        let hover_pill_bg =
+            if is_dark { lerp_rgb(bg, fg, 0.08) } else { lerp_rgb(bg, Rgb::new(0, 0, 0), 0.06) };
 
         for (i, _) in tabs.iter().enumerate() {
             let x = start_x + pad_x + i as f32 * (tab_width + tab_gap);
@@ -400,15 +394,51 @@ pub fn draw_tab_bar(
             });
 
             if is_active {
-                push_rounded_rect(&mut rects, x, pill_margin_y, tab_width, pill_h, pill_radius, active_pill_bg, 0.95);
-                push_rounded_rect(&mut rects, x + 2.0, pill_margin_y, tab_width - 4.0, 1.0, 1.0, fg, 0.15);
+                push_rounded_rect(
+                    &mut rects,
+                    x,
+                    pill_margin_y,
+                    tab_width,
+                    pill_h,
+                    pill_radius,
+                    active_pill_bg,
+                    0.95,
+                );
+                push_rounded_rect(
+                    &mut rects,
+                    x + 2.0,
+                    pill_margin_y,
+                    tab_width - 4.0,
+                    1.0,
+                    1.0,
+                    fg,
+                    0.15,
+                );
             } else if is_tab_hovered {
-                push_rounded_rect(&mut rects, x, pill_margin_y, tab_width, pill_h, pill_radius, hover_pill_bg, 0.40);
+                push_rounded_rect(
+                    &mut rects,
+                    x,
+                    pill_margin_y,
+                    tab_width,
+                    pill_h,
+                    pill_radius,
+                    hover_pill_bg,
+                    0.40,
+                );
             }
 
             if is_tab_hovered {
                 if is_close_hovered {
-                    push_rounded_rect(&mut rects, close_x, close_y, close_size, close_size, close_radius, close_hover_bg, 0.70);
+                    push_rounded_rect(
+                        &mut rects,
+                        close_x,
+                        close_y,
+                        close_size,
+                        close_size,
+                        close_radius,
+                        close_hover_bg,
+                        0.70,
+                    );
                 }
 
                 // Symmetrically centered vector close mark
@@ -493,11 +523,7 @@ pub fn draw_tab_bar(
 
         let min_x = close_x + close_size + 10.0 * scale_factor;
         let centered_x = x + (tab_width - title_w) / 2.0;
-        let start_x = if is_segmented {
-            centered_x.max(min_x).round()
-        } else {
-            centered_x.round()
-        };
+        let start_x = if is_segmented { centered_x.max(min_x).round() } else { centered_x.round() };
 
         if !display_title.is_empty() {
             display.glyph_cache.push_tab_text_cells(
@@ -512,7 +538,11 @@ pub fn draw_tab_bar(
     }
 
     if !text_cells.is_empty() {
-        display.renderer.draw_tab_cells(&tab_size_info, &mut display.glyph_cache, text_cells.into_iter());
+        display.renderer.draw_tab_cells(
+            &tab_size_info,
+            &mut display.glyph_cache,
+            text_cells.into_iter(),
+        );
     }
 
     // Restore terminal viewport and projection
@@ -549,7 +579,10 @@ mod tests {
         let min_x = rects.iter().map(|r| r.x).fold(f32::INFINITY, f32::min);
         let max_x = rects.iter().map(|r| r.x + r.width).fold(f32::NEG_INFINITY, f32::max);
         let center_offset = ((min_x + max_x) / 2.0 - cx).abs();
-        assert!(center_offset <= 0.5, "cross center should be within 0.5px of cx, got offset {center_offset}");
+        assert!(
+            center_offset <= 0.5,
+            "cross center should be within 0.5px of cx, got offset {center_offset}"
+        );
     }
 
     #[test]

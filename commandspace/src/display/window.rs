@@ -43,9 +43,9 @@ use crate::display::SizeInfo;
 
 /// Window icon for `_NET_WM_ICON` property.
 #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
-const WINDOW_ICON: &[u8] = include_bytes!("../../extra/logo/compat/alacritty-term.png");
+const WINDOW_ICON: &[u8] = include_bytes!("../../extra/logo/commandspace-64.png");
 
-/// This should match the definition of IDI_ICON from `alacritty.rc`.
+/// This should match the definition of IDI_ICON from `commandspace.rc`.
 #[cfg(windows)]
 const IDI_ICON: u16 = 0x101;
 
@@ -233,6 +233,10 @@ impl Window {
                 // the rectangular outline that misaligns with custom shader corners.
                 ns_window.setHasShadow(false);
                 ns_window.setLevel(objc2_app_kit::NSStatusWindowLevel);
+                // CommandSpace orders the window out itself, so keep it out of the app's
+                // hide set: app-level hide/unhide then carries activation only, and an
+                // unhide cannot put the window back on screen behind our back.
+                ns_window.setCanHide(false);
             },
 
             // --- Windows (Win32) ---
@@ -419,6 +423,7 @@ impl Window {
     #[inline]
     pub fn set_visible(&self, visibility: bool) {
         self.window.set_visible(visibility);
+
         // todo: check if this should be universally set in ::Occluded
         if visibility {
             #[cfg(target_os = "macos")]
@@ -437,6 +442,9 @@ impl Window {
                 let mtm =
                     MainThreadMarker::new().expect("set_visible must be called on main thread");
                 let app = NSApplication::sharedApplication(mtm);
+                if app.isHidden() {
+                    app.unhide(None);
+                }
                 app.activate();
             }
 
@@ -448,6 +456,15 @@ impl Window {
                 let window_handle =
                     self.window.window_handle().expect("Failed to get window handle").as_raw();
                 Window::apply_sticky_x11(window_handle)._elog();
+            }
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                let mtm =
+                    MainThreadMarker::new().expect("set_visible must be called on main thread");
+                // Hiding the application deactivates it, so macOS hands activation to the
+                // application that was frontmost before CommandSpace was focused.
+                NSApplication::sharedApplication(mtm).hide(None);
             }
         }
     }

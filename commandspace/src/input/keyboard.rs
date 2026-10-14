@@ -85,7 +85,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         }
 
         // Mask `Alt` modifier from input when we won't send esc.
-        let mods = if self.alt_send_esc(&key, text, mods) { mods } else { mods & !ModifiersState::ALT };
+        let mods =
+            if self.alt_send_esc(&key, text, mods) { mods } else { mods & !ModifiersState::ALT };
 
         let build_key_sequence = Self::should_build_sequence(&key, text, mode, mods);
         let is_modifier_key = Self::is_modifier_key(&key);
@@ -305,7 +306,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
         // Mask `Alt` modifier from input when we won't send esc.
         let text = key.text_with_all_modifiers.as_deref().unwrap_or_default();
-        let mods = if self.alt_send_esc(&key, text, mods) { mods } else { mods & !ModifiersState::ALT };
+        let mods =
+            if self.alt_send_esc(&key, text, mods) { mods } else { mods & !ModifiersState::ALT };
 
         let bytes = match key.logical_key.as_ref() {
             Key::Named(NamedKey::Enter)
@@ -783,8 +785,12 @@ fn swap_cmd_modifiers(mut mods: ModifiersState, swap_cmd: SwapCmd) -> ModifiersS
 #[cfg(target_os = "macos")]
 fn swap_modifier_key_if_needed(key: &mut KeyEvent, swap_cmd: SwapCmd) {
     match (key.logical_key.as_ref(), swap_cmd) {
-        (Key::Named(NamedKey::Control), SwapCmd::Ctrl) => key.logical_key = Key::Named(NamedKey::Meta),
-        (Key::Named(NamedKey::Meta), SwapCmd::Ctrl) => key.logical_key = Key::Named(NamedKey::Control),
+        (Key::Named(NamedKey::Control), SwapCmd::Ctrl) => {
+            key.logical_key = Key::Named(NamedKey::Meta)
+        },
+        (Key::Named(NamedKey::Meta), SwapCmd::Ctrl) => {
+            key.logical_key = Key::Named(NamedKey::Control)
+        },
         (Key::Named(NamedKey::Alt), SwapCmd::Alt) => key.logical_key = Key::Named(NamedKey::Meta),
         (Key::Named(NamedKey::Meta), SwapCmd::Alt) => key.logical_key = Key::Named(NamedKey::Alt),
         _ => (),
@@ -811,4 +817,3 @@ fn to_control_character(key: &KeyEvent) -> Option<u8> {
         _ => None,
     }
 }
-
