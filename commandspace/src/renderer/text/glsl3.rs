@@ -187,6 +187,10 @@ impl<'a> TextRenderer<'a> for Glsl3Renderer {
         &self.program
     }
 
+    fn reset_active_tex(&mut self) {
+        self.active_tex = 0;
+    }
+
     fn loader_api(&mut self) -> LoaderApi<'_> {
         LoaderApi {
             active_tex: &mut self.active_tex,

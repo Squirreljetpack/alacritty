@@ -88,6 +88,12 @@ pub trait TextRenderer<'a> {
 
     fn program(&self) -> &Self::Shader;
 
+    /// Reset the cached texture binding held by the text renderer.
+    ///
+    /// Graphics rendering binds textures directly, so the cache must be
+    /// invalidated after a graphics pass.
+    fn reset_active_tex(&mut self) {}
+
     /// Resize the text rendering.
     fn resize(&self, size: &SizeInfo) {
         unsafe {

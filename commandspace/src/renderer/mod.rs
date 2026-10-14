@@ -13,6 +13,7 @@ use glutin::display::{GetGlDisplay, GlDisplay};
 use log::{LevelFilter, debug, info};
 use unicode_width::UnicodeWidthChar;
 
+use alacritty_terminal::graphics::UpdateQueues;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::cell::Flags;
 
@@ -22,10 +23,12 @@ use crate::display::color::Rgb;
 use crate::display::content::RenderableCell;
 use crate::gl;
 use crate::renderer::bg::BgRenderer;
+use crate::renderer::graphics::{GraphicsRenderer, RenderList, UpdateResult};
 use crate::renderer::rects::{RectRenderer, RenderRect};
 use crate::renderer::shader::ShaderError;
 
 pub mod bg;
+pub mod graphics;
 pub mod platform;
 pub mod rects;
 mod shader;
@@ -93,6 +96,7 @@ pub struct Renderer {
     text_renderer: TextRendererProvider,
     rect_renderer: RectRenderer,
     bg_renderer: BgRenderer,
+    graphics_renderer: GraphicsRenderer,
     robustness: bool,
 }
 
@@ -154,17 +158,19 @@ impl Renderer {
             None => (shader_version.as_ref() >= "3.3" && !is_gles_context, true),
         };
 
-        let (text_renderer, rect_renderer, bg_renderer) = if use_glsl3 {
+        let (text_renderer, rect_renderer, bg_renderer, graphics_renderer) = if use_glsl3 {
             let text_renderer = TextRendererProvider::Glsl3(Glsl3Renderer::new()?);
             let rect_renderer = RectRenderer::new(ShaderVersion::Glsl3)?;
             let bg_renderer = BgRenderer::new(ShaderVersion::Glsl3)?;
-            (text_renderer, rect_renderer, bg_renderer)
+            let graphics_renderer = GraphicsRenderer::new(ShaderVersion::Glsl3)?;
+            (text_renderer, rect_renderer, bg_renderer, graphics_renderer)
         } else {
             let text_renderer =
                 TextRendererProvider::Gles2(Gles2Renderer::new(allow_dsb, is_gles_context)?);
             let rect_renderer = RectRenderer::new(ShaderVersion::Gles2)?;
             let bg_renderer = BgRenderer::new(ShaderVersion::Gles2)?;
-            (text_renderer, rect_renderer, bg_renderer)
+            let graphics_renderer = GraphicsRenderer::new(ShaderVersion::Gles2)?;
+            (text_renderer, rect_renderer, bg_renderer, graphics_renderer)
         };
 
         // Enable debug logging for OpenGL as well.
@@ -177,7 +183,7 @@ impl Renderer {
             }
         }
 
-        Ok(Self { text_renderer, rect_renderer, bg_renderer, robustness })
+        Ok(Self { text_renderer, rect_renderer, bg_renderer, graphics_renderer, robustness })
     }
 
     pub fn draw_cells<I: Iterator<Item = RenderableCell>>(
@@ -298,6 +304,31 @@ impl Renderer {
 
             // Restore viewport with padding.
             self.set_viewport(size_info);
+        }
+    }
+
+    /// Apply pending graphics changes: texture uploads, removals and clears.
+    pub fn graphics_run_updates(&mut self, queues: UpdateQueues) {
+        let result = self.graphics_renderer.run_updates(queues);
+        if result.contains(UpdateResult::NEED_RESET_ACTIVE_TEX) {
+            self.reset_active_tex();
+        }
+    }
+
+    /// Draw the graphics of the visible cells.
+    pub fn graphics_draw(&mut self, render_list: RenderList, size_info: &SizeInfo) {
+        self.graphics_renderer.draw(render_list, size_info);
+        self.reset_active_tex();
+    }
+
+    /// Drop the text renderer's cached texture binding.
+    ///
+    /// The graphics renderer binds textures directly, so the text renderer's
+    /// cache has to be invalidated after a graphics pass.
+    fn reset_active_tex(&mut self) {
+        match &mut self.text_renderer {
+            TextRendererProvider::Gles2(renderer) => renderer.reset_active_tex(),
+            TextRendererProvider::Glsl3(renderer) => renderer.reset_active_tex(),
         }
     }
 
