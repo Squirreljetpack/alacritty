@@ -14,12 +14,14 @@ use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
+use crate::graphics::{Graphics, UpdateQueues, sixel};
 use crate::grid::{Dimensions, Grid, GridIterator, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
 use crate::term::cell::{Cell, Flags, LineLength};
 use crate::term::color::Colors;
 use crate::vi_mode::{ViModeCursor, ViMotion};
+use crate::vte::Params;
 use crate::vte::ansi::{
     self, Attr, CharsetIndex, Color, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
     KeyboardModesApplyBehavior, NamedColor, NamedMode, NamedPrivateMode, PrivateMode, Rgb,
@@ -77,6 +79,7 @@ bitflags! {
         const REPORT_ALTERNATE_KEYS   = 1 << 20;
         const REPORT_ALL_KEYS_AS_ESC  = 1 << 21;
         const REPORT_ASSOCIATED_TEXT  = 1 << 22;
+        const SIXEL_DISPLAY           = 1 << 28;
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
                                       | Self::REPORT_EVENT_TYPES.bits()
@@ -327,6 +330,12 @@ pub struct Term<T> {
 
     /// Config directly for the terminal.
     config: Config,
+
+    /// Data to add graphics to the grid.
+    pub(crate) graphics: Graphics,
+
+    /// In-progress Sixel data stream.
+    pub(crate) sixel: sixel::Session,
 }
 
 /// Configuration options for the [`Term`].
@@ -441,6 +450,8 @@ impl<T> Term<T> {
             selection: Default::default(),
             title: Default::default(),
             mode: Default::default(),
+            graphics: Graphics::new(dimensions),
+            sixel: Default::default(),
         }
     }
 
@@ -493,6 +504,12 @@ impl<T> Term<T> {
     #[inline]
     fn mark_fully_damaged(&mut self) {
         self.damage.full = true;
+    }
+
+    /// Mark a whole line as damaged.
+    #[inline]
+    pub(crate) fn mark_line_damaged(&mut self, line: Line) {
+        self.damage.damage_line(line.0 as usize, 0, self.columns() - 1);
     }
 
     /// Set new options for the [`Term`].
@@ -651,6 +668,13 @@ impl<T> Term<T> {
         &mut self.grid
     }
 
+    /// Take the graphics update queues, if there is anything to update.
+    ///
+    /// Must be called while the terminal lock is held, before drawing.
+    pub fn graphics_take_queues(&mut self) -> Option<UpdateQueues> {
+        self.graphics.take_queues()
+    }
+
     /// Resize terminal to new dimensions.
     pub fn resize<S: Dimensions>(&mut self, size: S) {
         let old_cols = self.columns();
@@ -658,6 +682,11 @@ impl<T> Term<T> {
 
         let num_cols = size.columns();
         let num_lines = size.screen_lines();
+
+        // Refresh the cell metrics before the early return below: a font or
+        // DPI change leaves the grid dimensions untouched, but graphics still
+        // need the new pixel metrics for scaling and clearing.
+        self.graphics.resize(&size);
 
         if old_cols == num_cols && old_lines == num_lines {
             debug!("Term::resize dimensions unchanged");
@@ -1258,7 +1287,8 @@ impl<T: EventListener> Handler for Term<T> {
         match intermediate {
             None => {
                 trace!("Reporting primary device attributes");
-                let text = String::from("\x1b[?6c");
+                // `;4` advertises Sixel graphics support.
+                let text = String::from("\x1b[?62;4;6;22c");
                 self.event_proxy.send_event(Event::PtyWrite(text));
             },
             Some('>') => {
@@ -1268,6 +1298,30 @@ impl<T: EventListener> Handler for Term<T> {
                 self.event_proxy.send_event(Event::PtyWrite(text));
             },
             _ => debug!("Unsupported device attributes intermediate"),
+        }
+    }
+
+    /// Start of a device control string.
+    fn hook(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        match (action, intermediates) {
+            // Sixel graphics.
+            ('q', []) => self.sixel.start(params),
+            _ => trace!(
+                "[unhandled hook] params={params:?}, ints: {intermediates:?}, ignore: {ignore:?}, \
+                 action: {action:?}"
+            ),
+        }
+    }
+
+    /// A byte of a device control string.
+    fn put(&mut self, byte: u8) {
+        self.sixel.put(byte);
+    }
+
+    /// End of a device control string.
+    fn unhook(&mut self) {
+        if let Some(parser) = self.sixel.take() {
+            sixel::finalize(self, parser);
         }
     }
 
@@ -1934,6 +1988,11 @@ impl<T: EventListener> Handler for Term<T> {
     fn set_private_mode(&mut self, mode: PrivateMode) {
         let mode = match mode {
             PrivateMode::Named(mode) => mode,
+            // Sixel graphics.
+            PrivateMode::Unknown(80) => {
+                self.mode.insert(TermMode::SIXEL_DISPLAY);
+                return;
+            },
             PrivateMode::Unknown(mode) => {
                 debug!("Ignoring unknown mode {mode} in set_private_mode");
                 return;
@@ -1997,6 +2056,11 @@ impl<T: EventListener> Handler for Term<T> {
     fn unset_private_mode(&mut self, mode: PrivateMode) {
         let mode = match mode {
             PrivateMode::Named(mode) => mode,
+            // Sixel graphics.
+            PrivateMode::Unknown(80) => {
+                self.mode.remove(TermMode::SIXEL_DISPLAY);
+                return;
+            },
             PrivateMode::Unknown(mode) => {
                 debug!("Ignoring unknown mode {mode} in unset_private_mode");
                 return;

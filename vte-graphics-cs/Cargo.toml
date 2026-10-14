@@ -1,0 +1,33 @@
+[package]
+name = "vte-graphics-cs"
+version = "0.15.0"
+edition = "2021"
+rust-version = "1.62.1"
+authors = [
+  "Joe Wilm <joe@jwilm.com>",
+  "Christian Duerr <contact@christianduerr.com>",
+  "Ayose Cazorla",
+]
+description = "Vendored vte with graphics (Sixel) support"
+license = "Apache-2.0 OR MIT"
+readme = "README.md"
+keywords = ["ansi", "vte", "parser", "terminal"]
+categories = ["parsing", "no-std"]
+
+[lib]
+name = "vte_graphics_cs"
+path = "src/lib.rs"
+
+[dependencies]
+arrayvec = { version = "0.7.2", default-features = false }
+memchr = { version = "2.7.4", default-features = false }
+log = { version = "0.4.17", optional = true }
+cursor-icon = { version = "1.0.0", optional = true, default-features = false }
+bitflags = { version = "2.3.3", optional = true, default-features = false }
+serde = { version = "1.0.160", features = ["derive"], optional = true }
+
+[features]
+default = ["std"]
+ansi = ["log", "cursor-icon", "bitflags"]
+serde = ["dep:serde"]
+std = ["memchr/std"]

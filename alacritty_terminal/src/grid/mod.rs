@@ -516,6 +516,26 @@ pub trait Dimensions {
     fn history_size(&self) -> usize {
         self.total_lines().saturating_sub(self.screen_lines())
     }
+
+    /// Cell height in pixels.
+    ///
+    /// Defaults to a placeholder instead of `0.0`, so consumers that need
+    /// pixel metrics can not divide by zero when only the grid dimensions are
+    /// known.
+    #[inline]
+    fn cell_height(&self) -> f32 {
+        1.0
+    }
+
+    /// Cell width in pixels.
+    ///
+    /// Defaults to a placeholder instead of `0.0`, so consumers that need
+    /// pixel metrics can not divide by zero when only the grid dimensions are
+    /// known.
+    #[inline]
+    fn cell_width(&self) -> f32 {
+        1.0
+    }
 }
 
 impl<G> Dimensions for Grid<G> {

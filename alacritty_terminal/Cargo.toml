@@ -24,8 +24,9 @@
     polling            = "3.8.0"
     regex-automata     = "0.4.3"
     serde              = { version = "1", features = [ "derive", "rc" ], optional = true }
+    smallvec           = { version = "1.13.1", features = [ "serde" ] }
     unicode-width      = "0.2.0"
-    vte                = { version = "0.15.0", default-features = false, features = [ "std", "ansi" ] }
+    vte                = { package = "vte-graphics-cs", path = "../vte-graphics-cs", default-features = false, features = [ "std", "ansi" ] }
 
 [target.'cfg(unix)'.dependencies]
     rustix-openpty = "0.2.0"
