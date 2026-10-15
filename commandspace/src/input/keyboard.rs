@@ -27,17 +27,11 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         let mode = *self.ctx.terminal().mode();
         let mut mods = self.ctx.modifiers().state();
 
-        #[cfg(target_os = "macos")]
         let swap_cmd = self.ctx.config().swap_cmd();
-        #[cfg(not(target_os = "macos"))]
-        let swap_cmd = SwapCmd::None;
-
-        #[cfg(target_os = "macos")]
         if swap_cmd != SwapCmd::None {
             swap_modifier_key_if_needed(&mut key, swap_cmd);
             mods = swap_cmd_modifiers(mods, swap_cmd);
         }
-
         if key.state == ElementState::Released {
             if self.ctx.inline_search_state().char_pending {
                 self.ctx.window().set_ime_inhibitor(ImeInhibitor::VI, false);
@@ -99,7 +93,6 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
                 bytes.push(b'\x1b');
             }
 
-            #[cfg(target_os = "macos")]
             let custom_bytes = match swap_cmd {
                 SwapCmd::Ctrl => {
                     if mods.control_key() && !mods.meta_key() {
@@ -125,8 +118,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
                 },
                 SwapCmd::None => None,
             };
-            #[cfg(not(target_os = "macos"))]
-            let custom_bytes: Option<Vec<u8>> = None;
+
 
             if let Some(custom) = custom_bytes {
                 bytes.extend(custom);
@@ -763,7 +755,6 @@ fn is_control_character(text: &str) -> bool {
     text.len() == 1 && (codepoint < 0x20 || (0x7f..=0x9f).contains(&codepoint))
 }
 
-#[cfg(target_os = "macos")]
 fn swap_cmd_modifiers(mut mods: ModifiersState, swap_cmd: SwapCmd) -> ModifiersState {
     let has_meta = mods.meta_key();
     match swap_cmd {
@@ -782,7 +773,6 @@ fn swap_cmd_modifiers(mut mods: ModifiersState, swap_cmd: SwapCmd) -> ModifiersS
     mods
 }
 
-#[cfg(target_os = "macos")]
 fn swap_modifier_key_if_needed(key: &mut KeyEvent, swap_cmd: SwapCmd) {
     match (key.logical_key.as_ref(), swap_cmd) {
         (Key::Named(NamedKey::Control), SwapCmd::Ctrl) => {
@@ -797,7 +787,6 @@ fn swap_modifier_key_if_needed(key: &mut KeyEvent, swap_cmd: SwapCmd) {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn to_control_character(key: &KeyEvent) -> Option<u8> {
     let b = match key.key_without_modifiers.as_ref() {
         Key::Character(s) => s.as_bytes().first().copied()?,
