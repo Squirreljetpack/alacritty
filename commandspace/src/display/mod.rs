@@ -325,6 +325,16 @@ impl SizeInfo<f32> {
 
 impl TermDimensions for SizeInfo {
     #[inline]
+    fn cell_width(&self) -> f32 {
+        self.cell_width
+    }
+
+    #[inline]
+    fn cell_height(&self) -> f32 {
+        self.cell_height
+    }
+
+    #[inline]
     fn columns(&self) -> usize {
         self.columns
     }
