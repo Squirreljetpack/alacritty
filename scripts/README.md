@@ -13,6 +13,21 @@ first, and output goes to `~/.cache/commandspace/build-and-run.log`.
 ./build-and-run.sh
 ```
 
+## Headless App Screenshot
+
+Runs the app on a headless X server, with a throwaway configuration in a
+throwaway home directory, and writes a PNG of the screen. The optional command
+is what the first tab runs, which is how GPU rendering (Sixel graphics, for
+example) is checked without a desktop session.
+
+```sh
+./app-under-xvfb.sh /tmp/app.png
+./app-under-xvfb.sh /tmp/chafa.png "chafa ~/image.png -f sixels"
+```
+
+Depends on Xvfb, ImageMagick's `import`, and a build of the app; the report
+names the image, the configuration, and the log of the run.
+
 ## Flamegraph
 
 Run the release version of CommandSpace while recording call stacks. After the
