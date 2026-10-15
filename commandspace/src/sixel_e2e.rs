@@ -5,7 +5,11 @@
 //! texture upload, the graphics shader, and the pixels that end up in the
 //! framebuffer. It renders into an offscreen framebuffer on a surfaceless GL
 //! context, so it needs no window system.
+//!
+//! Set `COMMANDSPACE_FRAME_DUMP` to a directory to have every rendered frame
+//! written there as a PNG, which is how a failing frame gets looked at.
 
+use std::path::Path;
 use std::ptr;
 
 use alacritty_terminal::event::{Event, EventListener};
@@ -57,6 +61,24 @@ impl Frame {
         // GL framebuffers are addressed bottom-up.
         let offset = ((self.height - 1 - y) * self.width + x) * 4;
         self.pixels[offset..offset + 4].try_into().unwrap()
+    }
+
+    /// Write the frame as a PNG into the directory named by
+    /// `COMMANDSPACE_FRAME_DUMP`, if it is set.
+    fn dump(&self) {
+        let Some(dir) = std::env::var_os("COMMANDSPACE_FRAME_DUMP") else { return };
+
+        // The test thread carries the name of the test that rendered it.
+        let name = std::thread::current().name().unwrap_or("frame").replace("::", "-");
+        let path = Path::new(&dir).join(format!("{name}.png"));
+
+        let mut flipped = Vec::with_capacity(self.pixels.len());
+        for row in (0..self.height).rev() {
+            flipped.extend_from_slice(&self.pixels[row * self.width * 4..][..self.width * 4]);
+        }
+
+        let image = image::RgbaImage::from_raw(self.width as u32, self.height as u32, flipped);
+        image.expect("frame size mismatch").save(&path).expect("failed to write the frame");
     }
 }
 
@@ -142,7 +164,9 @@ fn render(sixel: &[u8]) -> Frame {
     drop(context);
     drop(display);
 
-    Frame { width: width as usize, height: height as usize, pixels }
+    let frame = Frame { width: width as usize, height: height as usize, pixels };
+    frame.dump();
+    frame
 }
 
 /// Collect the graphics of the visible cells, like the display's cell
@@ -497,12 +521,17 @@ fn chafa_output_is_drawn() {
     renderer.graphics_draw(render_list(&term), &size_info);
     renderer.finish();
 
-    let pixels = read_pixels(width, height);
+    let frame = Frame {
+        width: width as usize,
+        height: height as usize,
+        pixels: read_pixels(width, height),
+    };
+    frame.dump();
 
     // The graphic covers every cell that references it, and the test image is
     // opaque, so nearly all of those pixels have to be drawn.
     let background = [24u8, 24, 24, 255];
-    let drawn = pixels.chunks(4).filter(|pixel| pixel != &background).count();
+    let drawn = frame.pixels.chunks(4).filter(|pixel| pixel != &background).count();
     let area = cells * size_info.cell_width() as usize * size_info.cell_height() as usize;
     println!("drawn {drawn} of {area} pixels covered by the graphic");
     assert!(drawn * 10 > area * 9, "chafa drew {drawn} pixels of {area}");
