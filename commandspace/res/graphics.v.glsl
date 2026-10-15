@@ -9,8 +9,8 @@ precision highp float;
 
 #define INT                     float
 
-#define IS_RIGHT_SIDE           (int(sides) == 1 || int(sides) == 3)
-#define IS_BOTTOM_SIDE          (int(sides) == 2 || int(sides) == 3)
+#define IS_RIGHT_SIDE           (int(sides) == 2 || int(sides) == 3)
+#define IS_BOTTOM_SIDE          (int(sides) == 1 || int(sides) == 3)
 
 #else // GLSL3_RENDERER ///////////////////////////////////////////////
 
@@ -21,8 +21,8 @@ precision highp float;
 
 #define INT                     int
 
-#define IS_RIGHT_SIDE           ((sides & 1) == 1)
-#define IS_BOTTOM_SIDE          ((sides & 2) == 2)
+#define IS_RIGHT_SIDE           ((sides & 2) == 2)
+#define IS_BOTTOM_SIDE          ((sides & 1) == 1)
 
 #endif ////////////////////////////////////////////////////////////////
 
