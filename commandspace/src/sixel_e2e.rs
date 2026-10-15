@@ -147,7 +147,7 @@ fn render(sixel: &[u8]) -> Frame {
 
 /// Collect the graphics of the visible cells, like the display's cell
 /// iterator does.
-fn render_list(term: &Term<Mock>) -> RenderList {
+fn render_list<T: EventListener>(term: &Term<T>) -> RenderList {
     let display_offset = term.grid().display_offset();
     let mut list = RenderList::default();
 
@@ -306,6 +306,206 @@ fn platform_display() -> Display {
         )
     }
     .expect("failed to connect to the EGL display")
+}
+
+#[test]
+fn chafa_queries_are_answered() {
+    use std::sync::{Arc, Mutex};
+
+    use alacritty_terminal::event::WindowSize;
+    use alacritty_terminal::vte::ansi::NamedColor;
+    use alacritty_terminal::vte::ansi::Rgb as VteRgb;
+
+    struct AppListener {
+        log: Arc<Mutex<Vec<u8>>>,
+        size_info: SizeInfo,
+    }
+
+    impl EventListener for AppListener {
+        fn send_event(&self, event: Event) {
+            let text = match event {
+                Event::PtyWrite(text) => text,
+                Event::TextAreaSizeRequest(format) => {
+                    let window_size: WindowSize = self.size_info.into();
+                    format(window_size)
+                },
+                Event::ColorRequest(index, format) => {
+                    if index == NamedColor::Cursor as usize {
+                        return;
+                    }
+                    format(VteRgb { r: 0x28, g: 0x28, b: 0x28 })
+                },
+                _ => return,
+            };
+
+            self.log.lock().unwrap().extend_from_slice(text.as_bytes());
+        }
+    }
+
+    let queries: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[18t\x1b[14t\x1b[16t\x1b[0c";
+    let size_info = SizeInfo::new(1200., 684., 10., 19., 0., 0., false);
+    let log = Arc::new(Mutex::new(Vec::new()));
+
+    let mut term =
+        Term::new(TermConfig::default(), &size_info, AppListener { log: log.clone(), size_info });
+    let mut processor: Processor = Processor::new();
+    processor.advance(&mut term, queries);
+
+    let responses = log.lock().unwrap().clone();
+    // What chafa sees when it probes the terminal the way the app answers it.
+    assert_eq!(
+        String::from_utf8_lossy(&responses),
+        concat!(
+            "\x1b]10;rgb:2828/2828/2828\x1b\\",
+            "\x1b]11;rgb:2828/2828/2828\x1b\\",
+            "\x1b[8;36;120t",
+            "\x1b[4;684;1200t",
+            "\x1b[6;19;10t",
+            "\x1b[?62;4;6;22c",
+        )
+    );
+}
+
+/// Draw the output of a real `chafa` run, driven through a pty.
+///
+/// This covers the interactive part of the pipeline as well: chafa asks the
+/// terminal for its size and colors before it sends anything, so the terminal
+/// has to answer like the app does for a graphic to arrive at all.
+#[test]
+fn chafa_output_is_drawn() {
+    use std::collections::HashMap;
+    use std::io::{Read, Write as _};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use alacritty_terminal::event::WindowSize;
+    use alacritty_terminal::tty::{self, Options as PtyOptions, Shell};
+    use alacritty_terminal::vte::ansi::{NamedColor, Rgb as VteRgb};
+
+    // chafa is not a build dependency, so the test is skipped without it.
+    if std::process::Command::new("chafa").arg("--version").output().is_err() {
+        eprintln!("skipping: chafa is not installed");
+        return;
+    }
+
+    // An image with four flat quadrants, large enough for chafa to fill the
+    // window with it.
+    let image = std::env::temp_dir().join("commandspace_chafa_input.png");
+    let quadrant = |x: u32, y: u32| {
+        let (r, g, b) = match (x >= 256, y >= 256) {
+            (false, false) => (255, 0, 0),
+            (true, false) => (0, 255, 0),
+            (false, true) => (0, 0, 255),
+            (true, true) => (255, 255, 255),
+        };
+        image::Rgba([r, g, b, 255])
+    };
+    let buffer = image::RgbaImage::from_fn(512, 512, quadrant);
+    buffer.save(&image).expect("failed to write the test image");
+
+    /// Answers the queries of the child process like the app does.
+    struct AppListener {
+        writer: Arc<Mutex<std::fs::File>>,
+        size_info: SizeInfo,
+    }
+
+    impl EventListener for AppListener {
+        fn send_event(&self, event: Event) {
+            let text = match event {
+                Event::PtyWrite(text) => text,
+                Event::TextAreaSizeRequest(format) => {
+                    let window_size: WindowSize = self.size_info.into();
+                    format(window_size)
+                },
+                Event::ColorRequest(index, format) => {
+                    if index == NamedColor::Cursor as usize {
+                        return;
+                    }
+                    format(VteRgb { r: 0x28, g: 0x28, b: 0x28 })
+                },
+                _ => return,
+            };
+
+            let _ = self.writer.lock().unwrap().write_all(text.as_bytes());
+        }
+    }
+
+    // An app-sized window: 100x22 cells of 8x17 pixels.
+    let size_info = SizeInfo::new(800., 374., 8., 17., 0., 0., false);
+    let (_display, context) = headless_context();
+
+    let options = PtyOptions {
+        shell: Some(Shell::new(
+            "chafa".into(),
+            vec![image.to_string_lossy().into_owned(), "-f".to_owned(), "sixels".to_owned()],
+        )),
+        working_directory: None,
+        drain_on_exit: false,
+        env: HashMap::from([
+            ("TERM".to_owned(), "xterm-256color".to_owned()),
+            ("COLORTERM".to_owned(), "truecolor".to_owned()),
+        ]),
+    };
+
+    let pty = tty::new(&options, size_info.into(), 0).expect("failed to spawn chafa");
+    let mut reader = pty.file().try_clone().unwrap();
+    let writer = Arc::new(Mutex::new(pty.file().try_clone().unwrap()));
+
+    let mut term = Term::new(TermConfig::default(), &size_info, AppListener { writer, size_info });
+    let mut processor: Processor = Processor::new();
+
+    // The pty is non-blocking, so poll it until the child is gone.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut buffer = [0; 1 << 16];
+    let mut written = 0;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(bytes) => {
+                written += bytes;
+                processor.advance(&mut term, &buffer[..bytes]);
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "chafa did not finish");
+                std::thread::sleep(Duration::from_millis(1));
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => (),
+            // The child exited and closed the pty.
+            Err(_) => break,
+        }
+    }
+    println!("chafa wrote {written} bytes");
+
+    let cells = term.grid().display_iter().filter(|cell| cell.graphics().is_some()).count();
+    println!("cells with graphics: {cells}");
+
+    let queues = term.graphics_take_queues().expect("chafa inserted no graphic");
+    println!("pending graphics: {}", queues.pending.len());
+
+    let mut renderer = Renderer::new(&context, None).expect("failed to build the renderer");
+    renderer.resize(&size_info);
+
+    let (width, height) = (size_info.width() as i32, size_info.height() as i32);
+    create_framebuffer(width, height);
+    unsafe {
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC1_COLOR, gl::ONE_MINUS_SRC1_COLOR);
+    }
+
+    renderer.clear(&size_info, &AlacrittyConfig::default().bg_config(1.));
+    renderer.graphics_run_updates(queues);
+    renderer.graphics_draw(render_list(&term), &size_info);
+    renderer.finish();
+
+    let pixels = read_pixels(width, height);
+
+    // The graphic covers every cell that references it, and the test image is
+    // opaque, so nearly all of those pixels have to be drawn.
+    let background = [24u8, 24, 24, 255];
+    let drawn = pixels.chunks(4).filter(|pixel| pixel != &background).count();
+    let area = cells * size_info.cell_width() as usize * size_info.cell_height() as usize;
+    println!("drawn {drawn} of {area} pixels covered by the graphic");
+    assert!(drawn * 10 > area * 9, "chafa drew {drawn} pixels of {area}");
 }
 
 /// Listener for the events the terminal can send; the harness reacts to none.
