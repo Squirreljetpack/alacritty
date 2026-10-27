@@ -504,14 +504,23 @@ impl ApplicationHandler for Processor {
                         WindowAction::Focus => window_context.display.show(),
                         WindowAction::Hide => window_context.display.hide(),
                         WindowAction::Toggle => {
-                            // activate show if not visible or lost focus more than x ms ago
-                            let show = !window_context.display.visible
-                                || (!window_context.display.is_focused
-                                // global_hotkey steals focus
-                                && LOST_FOCUS.lock().take().is_none_or(|i| {
-                                    Instant::now().duration_since(i)
-                                    > self.extra.lost_focus_ignore_duration
-                                }));
+                            // The global hotkey steals focus on some platforms, and the focus-loss
+                            // handler turns that into an auto-hide, so a fresh focus loss means
+                            // this press already dismissed the window.
+                            let focus_lost_recently = LOST_FOCUS.lock().take().is_some_and(|i| {
+                                Instant::now().duration_since(i)
+                                    <= self.extra.lost_focus_ignore_duration
+                            });
+
+                            let show = if !window_context.display.visible {
+                                // A hidden window stays hidden when the focus-loss handler just
+                                // hid it for this press; otherwise the hotkey brings it back.
+                                !(self.config.window.hide_on_focus_lost && focus_lost_recently)
+                            } else {
+                                // Dismiss a visible window unless it is unfocused and has been for
+                                // longer than the ignore duration.
+                                !window_context.display.is_focused && !focus_lost_recently
+                            };
                             if show {
                                 window_context.display.show()
                             } else {
@@ -2249,6 +2258,10 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                             // self.ctx.display.visible = true
                         } else {
                             *LOST_FOCUS.lock() = Some(Instant::now());
+
+                            if self.ctx.config.window.hide_on_focus_lost && self.ctx.display.visible {
+                                self.ctx.display.hide();
+                            }
                         }
                         self.ctx.display.is_focused = is_focused;
 

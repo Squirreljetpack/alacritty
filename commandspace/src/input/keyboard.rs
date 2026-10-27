@@ -119,7 +119,6 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
                 SwapCmd::None => None,
             };
 
-
             if let Some(custom) = custom_bytes {
                 bytes.extend(custom);
             } else {

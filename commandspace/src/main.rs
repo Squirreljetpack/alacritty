@@ -45,9 +45,9 @@ mod panic;
 // mod rdev;
 mod renderer;
 mod scheduler;
-mod string;
 #[cfg(all(test, unix))]
 mod sixel_e2e;
+mod string;
 pub mod tab;
 mod window_context;
 

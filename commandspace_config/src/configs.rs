@@ -216,4 +216,3 @@ pub struct AlacrittyConfigSpecific {
     pub hints: Hints,
     pub keyboard: Keyboard,
 }
-

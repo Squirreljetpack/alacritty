@@ -74,6 +74,9 @@ pub struct WindowConfig {
     /// Resize increments.
     pub resize_increments: bool,
 
+    /// Hide the window whenever it loses focus.
+    pub hide_on_focus_lost: bool,
+
     /// Pixel padding.
     padding: Delta<u16>,
 
@@ -92,6 +95,7 @@ impl Default for WindowConfig {
             identity: Default::default(),
             dimensions: Default::default(),
             resize_increments: Default::default(),
+            hide_on_focus_lost: false,
             option_as_alt: Default::default(),
             swap_cmd: Default::default(),
         }
@@ -233,8 +237,18 @@ impl<'de> Deserialize<'de> for Class {
     }
 }
 
-#[derive(serde::Deserialize, Serialize, Default, Debug, Clone, Copy, PartialEq, Eq)]
-#[derive(strum_macros::EnumIter, strum_macros::IntoStaticStr)]
+#[derive(
+    serde::Deserialize,
+    Serialize,
+    Default,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    strum_macros::EnumIter,
+    strum_macros::IntoStaticStr,
+)]
 pub enum OptionAsAlt {
     /// The left `Option` key is treated as `Alt`.
     OnlyLeft,
@@ -250,8 +264,18 @@ pub enum OptionAsAlt {
     None,
 }
 
-#[derive(serde::Deserialize, Serialize, Default, Debug, Clone, Copy, PartialEq, Eq)]
-#[derive(strum_macros::EnumIter, strum_macros::IntoStaticStr)]
+#[derive(
+    serde::Deserialize,
+    Serialize,
+    Default,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    strum_macros::EnumIter,
+    strum_macros::IntoStaticStr,
+)]
 pub enum SwapCmd {
     /// No swapping applied.
     #[default]
