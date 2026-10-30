@@ -219,7 +219,13 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
 
     // hotkey manager
     let (hotkey_tx, hotkey_rx) = tokio::sync::watch::channel(global_bindings.0);
-    crate::global_hotkey::start_hotkeys_task(hotkey_rx, proxy.clone());
+    // commandspace-shot sets COMMANDSPACE_SHOT: the capture driver owns the
+    // keyboard, and a global toggle would steal keys from the app under test.
+    if std::env::var_os("COMMANDSPACE_SHOT").is_some() {
+        drop(hotkey_rx);
+    } else {
+        crate::global_hotkey::start_hotkeys_task(hotkey_rx, proxy.clone());
+    }
 
     // Event processor.
     let extra =

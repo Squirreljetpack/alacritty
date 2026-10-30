@@ -3,6 +3,7 @@
     "alacritty_terminal",
     "commandspace",
     "commandspace_config",
+    "commandspace-shot",
     "vte-graphics-cs",
   ]
   resolver = "2"
