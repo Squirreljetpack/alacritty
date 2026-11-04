@@ -32,6 +32,7 @@ use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 
 use crate::clipboard::Clipboard;
 use crate::config::action::WindowAction;
+use crate::config::paths::settings_command;
 use crate::config::{
     Action, AlacrittyConfig, BindingMode, MouseAction, MouseEvent, SearchAction, ViAction,
 };
@@ -92,6 +93,7 @@ pub trait ActionContext<T: EventListener> {
     fn scroll(&mut self, _scroll: Scroll) {}
     fn window(&mut self) -> &mut Window;
     fn display(&mut self) -> &mut Display;
+    fn quit(&mut self) {}
     fn terminal(&self) -> &Term<T>;
     fn terminal_mut(&mut self) -> &mut Term<T>;
     fn change_font_size(&mut self, _delta: f32) {}
@@ -397,21 +399,14 @@ impl<T: EventListener> Execute<T> for Action {
             Action::ClearHistory => ctx.terminal_mut().clear_screen(ClearMode::Saved),
             Action::ClearLogNotice => ctx.pop_message(),
             Action::Window(window_action) => match window_action {
-                WindowAction::Quit => {
-                    ctx.window().hold = false;
-                    ctx.terminal_mut().exit();
-                },
+                WindowAction::Quit => ctx.quit(),
                 WindowAction::Hide => ctx.display().hide(),
-                WindowAction::Toggle => {
-                    ctx.window().set_minimized(true);
-                },
+                WindowAction::Minimize => ctx.window().set_minimized(true),
                 WindowAction::ToggleMaximized => ctx.window().toggle_maximized(),
-                WindowAction::Focus => {
-                    ctx.window().focus();
+                WindowAction::Settings => {
+                    let settings = settings_command();
+                    ctx.spawn_daemon(&settings, &[] as &[&str]);
                 },
-                WindowAction::CreateTab => ctx.create_tab(),
-                WindowAction::CloseTab => ctx.close_tab(),
-                _ => {},
             },
             _ => (),
         }

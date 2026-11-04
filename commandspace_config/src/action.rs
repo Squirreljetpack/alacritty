@@ -142,43 +142,24 @@ pub enum Action {
     None,
 }
 
-/// Window actions.
-#[allow(clippy::enum_variant_names)]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Copy, Clone, PartialEq, Eq)]
-//
+/// Application window actions.
+#[derive(serde::Deserialize, Debug, Copy, Clone, PartialEq, Eq)]
 #[derive(strum_macros::EnumIter, strum_macros::IntoStaticStr)]
 pub enum WindowAction {
-    // global
-    /// Focus the current window.
-    Focus,
-
-    /// Toggle the current window.
-    Toggle,
-
-    /// Reinitialize the current window.
-    Reinitialize,
-
-    // local
     /// Hide the current window.
     Hide,
 
-    /// Cycle to the next window.
-    // Cycle,
-
-    /// Close the current window
+    /// Quit the application.
     Quit,
+
+    /// Minimize the current window.
+    Minimize,
 
     /// Toggle maximized.
     ToggleMaximized,
 
     /// Open settings gui.
     Settings,
-
-    /// Create a new tab.
-    CreateTab,
-
-    /// Close the active tab.
-    CloseTab,
 }
 
 impl From<&'static str> for Action {
@@ -523,7 +504,7 @@ pub fn platform_key_bindings() -> Vec<KeyBinding> {
         // "f",    ModifiersState::CONTROL | ModifiersState::META;               Action::ToggleFullscreen;
         "h",    ModifiersState::META;                                         Action::Window(WindowAction::Hide);
         // "h",    ModifiersState::META   | ModifiersState::ALT;                 Action::HideOtherApplications;
-        "m",    ModifiersState::META;                                         Action::Window(WindowAction::Toggle);
+        "m",    ModifiersState::META;                                         Action::Window(WindowAction::Minimize);
         "l",    ModifiersState::META;                                         Action::Window(WindowAction::ToggleMaximized);
         "q",    ModifiersState::META;                                         Action::Window(WindowAction::Quit);
         "w",    ModifiersState::META;                                         Action::CloseTab;

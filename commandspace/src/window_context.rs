@@ -770,6 +770,7 @@ impl WindowContext {
             modifiers: &mut self.modifiers,
             notifier: &mut active_tab.notifier,
             display: &mut self.display,
+            proxy: &self.proxy,
             mouse: &mut active_tab.mouse,
             touch: &mut self.touch,
             dirty: &mut self.dirty,

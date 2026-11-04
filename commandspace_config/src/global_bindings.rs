@@ -1,8 +1,6 @@
 use cba::vecmap::VecMap;
 use keyboard_types::{Code, Modifiers};
 
-use crate::action::WindowAction;
-
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HotKey {
     pub mods: Modifiers,
@@ -17,9 +15,21 @@ impl HotKey {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalWindowAction {
+    /// Focus the current window.
+    Focus,
+
+    /// Toggle the current window.
+    Toggle,
+
+    /// Reinitialize the current window.
+    Reinitialize,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub enum GlobalAction {
-    Window(WindowAction),
+    Window(GlobalWindowAction),
     Command(CommandAction),
 }
 

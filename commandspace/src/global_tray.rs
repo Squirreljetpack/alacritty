@@ -1,7 +1,7 @@
 use std::process::Command;
 
 use crate::{
-    config::action::WindowAction,
+    config::global_bindings::GlobalWindowAction,
     event::{Event, EventLoopProxy},
 };
 use alacritty_terminal::event::Event as TerminalEvent;
@@ -65,7 +65,7 @@ pub fn set_handler(event_proxy: EventLoopProxy, ids: MenuIds) {
         log::trace!("Received Menu Event {}.", event.id().0);
         if event.id == toggle {
             event_proxy.send_event(Event::new(
-                crate::event::EventType::Window(WindowAction::Toggle),
+                crate::event::EventType::Global(GlobalWindowAction::Toggle),
                 None,
             ));
         } else if event.id == settings {

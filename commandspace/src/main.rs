@@ -181,7 +181,7 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     // Force the window toggle onto its dedicated key, replacing any binding the user put there.
     let mut global_bindings = general_cfg.bindings.clone();
     let toggle = commandspace_config::global_bindings::GlobalAction::Window(
-        commandspace_config::action::WindowAction::Toggle,
+        commandspace_config::global_bindings::GlobalWindowAction::Toggle,
     );
     global_bindings.0.insert(general_cfg.bindings.1, toggle);
 

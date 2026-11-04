@@ -10,7 +10,6 @@ use std::fmt::Debug;
 #[cfg(not(windows))]
 use std::os::unix::io::RawFd;
 use std::path::Path;
-use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -18,8 +17,6 @@ use std::{f32, mem};
 
 use ahash::RandomState;
 use cba::_dbg;
-use cba::broc::CommandExt;
-use commandspace_config::paths::settings_command;
 use crossfont::Size as FontSize;
 use glutin::config::{Config as GlutinConfig, GetGlConfig};
 #[cfg(not(target_os = "macos"))]
@@ -55,7 +52,7 @@ use crate::cli::config::try_load_ui_config;
 use crate::cli::{Options as CliOptions, WindowOptions};
 use crate::clipboard::Clipboard;
 use crate::config::AlacrittyConfig;
-use crate::config::action::WindowAction;
+use crate::config::global_bindings::GlobalWindowAction;
 use crate::config::hint::{HintAction, HintInternalAction};
 use crate::config::stats::Stats;
 use crate::daemon::spawn_daemon;
@@ -476,18 +473,9 @@ impl ApplicationHandler for Processor {
                 },
 
                 // The eventual goal is to have 1-window with tabs, so window-action should never have a window id.
-                (EventType::Window(action), _) => {
-                    // create a window
+                (EventType::Global(action), _) => {
                     let Some((_id, window_context)) = self.windows.iter_mut().next() else {
-                        if matches!(
-                            action,
-                            WindowAction::Toggle
-                                | WindowAction::Focus
-                                | WindowAction::Reinitialize
-                                | WindowAction::CreateTab
-                        ) {
-                            self.proxy.send_event(Event::new(EventType::CreateWindow, None));
-                        }
+                        self.proxy.send_event(Event::new(EventType::CreateWindow, None));
                         return;
                     };
 
@@ -501,9 +489,8 @@ impl ApplicationHandler for Processor {
                     }
 
                     match action {
-                        WindowAction::Focus => window_context.show(),
-                        WindowAction::Hide => window_context.display.hide(),
-                        WindowAction::Toggle => {
+                        GlobalWindowAction::Focus => window_context.show(),
+                        GlobalWindowAction::Toggle => {
                             // The global hotkey steals focus on some platforms, and the focus-loss
                             // handler turns that into an auto-hide, so a fresh focus loss means
                             // this press already dismissed the window.
@@ -532,7 +519,7 @@ impl ApplicationHandler for Processor {
                                 dbg!(show, window_context.display.visible);
                             }
                         },
-                        WindowAction::Reinitialize => {
+                        GlobalWindowAction::Reinitialize => {
                             let show = !window_context.display.visible
                                 || (!window_context.display.is_focused
                                     && LOST_FOCUS.lock().take().is_none_or(|i| {
@@ -552,32 +539,6 @@ impl ApplicationHandler for Processor {
                             #[cfg(debug_assertions)]
                             {
                                 dbg!(show, window_context.display.visible);
-                            }
-                        },
-                        WindowAction::Settings => {
-                            let mut cmd = Command::new(settings_command());
-                            cmd.spawn_detached();
-                        },
-                        WindowAction::ToggleMaximized => {
-                            window_context.display.window.toggle_maximized();
-                        },
-                        WindowAction::CreateTab => {
-                            if let Err(err) = window_context.create_tab() {
-                                log::error!("Could not create tab: {err:?}");
-                            }
-                            window_context.show();
-                        },
-                        WindowAction::CloseTab => {
-                            let should_close = window_context.close_active_tab();
-                            if should_close && !window_context.display.window.hold {
-                                let id = window_context.id();
-                                self.remove_window(&id);
-                            }
-                        },
-                        WindowAction::Quit => {
-                            let ids: Vec<WindowId> = self.windows.keys().copied().collect();
-                            for id in ids {
-                                self.remove_window(&id);
                             }
                         },
                     }
@@ -789,7 +750,7 @@ pub enum EventType {
     Message(Message),
     Scroll(Scroll),
     CreateWindow,
-    Window(WindowAction), // Some(bool) to set, None to toggle
+    Global(GlobalWindowAction),
     BlinkCursor,
     BlinkCursorTimeout,
     SearchNext,
@@ -908,6 +869,7 @@ pub struct ActionContext<'a, N, T> {
     pub touch: &'a mut TouchPurpose,
     pub modifiers: &'a mut Modifiers,
     pub display: &'a mut Display,
+    pub proxy: &'a EventLoopProxy,
     pub message_buffer: &'a mut MessageBuffer,
     pub config: &'a AlacrittyConfig,
     pub cursor_blink_timed_out: &'a mut bool,
@@ -926,6 +888,11 @@ pub struct ActionContext<'a, N, T> {
 }
 
 impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionContext<'a, N, T> {
+    #[inline]
+    fn quit(&mut self) {
+        self.proxy.send_event(Event::new(EventType::Quit, None));
+    }
+
     #[inline]
     fn create_tab(&mut self) {
         *self.tab_op = Some(crate::tab::TabOp::Create);
@@ -2181,7 +2148,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 EventType::Message(_)
                 | EventType::ConfigReload
                 | EventType::CreateWindow
-                | EventType::Window(_)
+                | EventType::Global(_)
                 | EventType::Frame
                 | EventType::Quit
                 | EventType::TabBarHide => (),

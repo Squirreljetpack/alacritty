@@ -149,7 +149,7 @@ impl GlobalAction {
     fn dispatch(self, event_proxy: &EventLoopProxy) {
         match self {
             GlobalAction::Window(action) => {
-                event_proxy.send_event(Event::new(crate::event::EventType::Window(action), None))
+                event_proxy.send_event(Event::new(crate::event::EventType::Global(action), None))
             },
             GlobalAction::Command(cmd) => {
                 let mut cmd = Command::new(cmd.command).with_args(cmd.args);

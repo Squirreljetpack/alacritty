@@ -1,7 +1,6 @@
 use cba::bo::{load_type, load_type_or_default};
 use commandspace_config::LOG_TARGET_CONFIG;
-use commandspace_config::action::WindowAction;
-use commandspace_config::global_bindings::{GlobalAction, GlobalBindings};
+use commandspace_config::global_bindings::{GlobalAction, GlobalBindings, GlobalWindowAction};
 use commandspace_config::paths::cb_config_path;
 use mm_clipboard_config::ServerConfig;
 
@@ -51,7 +50,7 @@ pub fn try_load_ui_config(
     // Override config with CLI options.
     options.override_config(&mut alacritty_cfg);
 
-    cfg.bindings.0.insert(cfg.bindings.1, GlobalAction::Window(WindowAction::Toggle));
+    cfg.bindings.0.insert(cfg.bindings.1, GlobalAction::Window(GlobalWindowAction::Toggle));
 
     Ok((alacritty_cfg, cfg.bindings, cfg.misc.start_at_login))
 }
