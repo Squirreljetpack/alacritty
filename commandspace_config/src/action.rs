@@ -482,6 +482,7 @@ fn common_keybindings() -> Vec<KeyBinding> {
         "-" => KeyLocation::Numpad, ModifiersState::CONTROL;                                             Action::DecreaseFontSize;
         "t",    ModifiersState::CONTROL | ModifiersState::SHIFT;                                         Action::CreateTab;
         "w",    ModifiersState::CONTROL | ModifiersState::SHIFT;                                         Action::CloseTab;
+        "l",    ModifiersState::CONTROL | ModifiersState::SHIFT;                                         Action::Window(WindowAction::ToggleMaximized);
         "t",    ModifiersState::CONTROL;                                                                 Action::CreateTab;
         "w",    ModifiersState::CONTROL;                                                                 Action::CloseTab;
     )
@@ -523,6 +524,7 @@ pub fn platform_key_bindings() -> Vec<KeyBinding> {
         "h",    ModifiersState::META;                                         Action::Window(WindowAction::Hide);
         // "h",    ModifiersState::META   | ModifiersState::ALT;                 Action::HideOtherApplications;
         "m",    ModifiersState::META;                                         Action::Window(WindowAction::Toggle);
+        "l",    ModifiersState::META;                                         Action::Window(WindowAction::ToggleMaximized);
         "q",    ModifiersState::META;                                         Action::Window(WindowAction::Quit);
         "w",    ModifiersState::META;                                         Action::CloseTab;
         "t",    ModifiersState::META;                                         Action::CreateTab;
