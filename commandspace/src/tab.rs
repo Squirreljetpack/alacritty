@@ -64,6 +64,7 @@ impl TabRect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabHeader {
     pub pinned: bool,
+    pub pending_notification: bool,
     pub title: String,
 }
 
@@ -84,6 +85,8 @@ pub struct Tab {
     pub prev_bell_cmd: Option<Instant>,
     pub mouse: Mouse,
     pub pinned: bool,
+    /// Whether the tab is the target of a notification that has not been viewed yet.
+    pub pending_notification: bool,
     pub dirty: bool,
 }
 
@@ -172,6 +175,7 @@ impl Tab {
             prev_bell_cmd: None,
             mouse: Default::default(),
             pinned,
+            pending_notification: false,
             dirty: true,
         })
     }
@@ -220,7 +224,11 @@ impl Tab {
 
     /// Header metadata for tab bar rendering.
     pub fn header(&self) -> TabHeader {
-        TabHeader { pinned: self.pinned, title: self.display_title().to_string() }
+        TabHeader {
+            pinned: self.pinned,
+            pending_notification: self.pending_notification,
+            title: self.display_title().to_string(),
+        }
     }
 }
 

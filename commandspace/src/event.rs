@@ -501,7 +501,7 @@ impl ApplicationHandler for Processor {
                     }
 
                     match action {
-                        WindowAction::Focus => window_context.display.show(),
+                        WindowAction::Focus => window_context.show(),
                         WindowAction::Hide => window_context.display.hide(),
                         WindowAction::Toggle => {
                             // The global hotkey steals focus on some platforms, and the focus-loss
@@ -522,7 +522,7 @@ impl ApplicationHandler for Processor {
                                 !window_context.display.is_focused && !focus_lost_recently
                             };
                             if show {
-                                window_context.display.show()
+                                window_context.show()
                             } else {
                                 window_context.display.hide()
                             };
@@ -546,7 +546,7 @@ impl ApplicationHandler for Processor {
                             }
 
                             if show {
-                                window_context.display.show();
+                                window_context.show();
                             }
 
                             #[cfg(debug_assertions)]
@@ -565,7 +565,7 @@ impl ApplicationHandler for Processor {
                             if let Err(err) = window_context.create_tab() {
                                 log::error!("Could not create tab: {err:?}");
                             }
-                            window_context.display.show();
+                            window_context.show();
                         },
                         WindowAction::CloseTab => {
                             let should_close = window_context.close_active_tab();
@@ -667,6 +667,12 @@ impl ApplicationHandler for Processor {
                         if window_context.display.window.has_frame {
                             window_context.display.window.request_redraw();
                         }
+                    }
+                },
+
+                (EventType::Terminal(TerminalEvent::Notify { title, body }), Some(window_id)) => {
+                    if let Some(window_context) = self.windows.get_mut(window_id) {
+                        window_context.notify(event.tab_id, title, body);
                     }
                 },
 
@@ -2167,7 +2173,10 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     TerminalEvent::PtyWrite(text) => self.ctx.write_to_pty(text.into_bytes()),
                     TerminalEvent::MouseCursorDirty => self.reset_mouse_cursor(),
                     TerminalEvent::CursorBlinkingChange => self.ctx.update_cursor_blinking(),
-                    TerminalEvent::Exit | TerminalEvent::ChildExit(_) | TerminalEvent::Wakeup => (),
+                    TerminalEvent::Exit
+                    | TerminalEvent::ChildExit(_)
+                    | TerminalEvent::Wakeup
+                    | TerminalEvent::Notify { .. } => (),
                 },
                 EventType::Message(_)
                 | EventType::ConfigReload

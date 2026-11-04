@@ -496,6 +496,9 @@ pub trait Handler {
     /// OSC to set window title.
     fn set_title(&mut self, _: Option<String>) {}
 
+    /// Desktop notification requested by the application.
+    fn notify(&mut self, _title: String, _body: String) {}
+
     /// Set the cursor style.
     fn set_cursor_style(&mut self, _: Option<CursorStyle>) {}
 
@@ -1446,6 +1449,23 @@ where
                     .and_then(|kv| str::from_utf8(kv).ok().map(|e| e.to_owned()));
 
                 self.handler.set_hyperlink(Some(Hyperlink { id, uri }));
+            },
+
+            // Desktop notification (iTerm2-style `message`).
+            b"9" if params.len() > 1 => {
+                let body = params[1..]
+                    .iter()
+                    .map(|param| String::from_utf8_lossy(param))
+                    .collect::<Vec<_>>()
+                    .join(";");
+                self.handler.notify(String::new(), body);
+            },
+
+            // Desktop notification (rxvt-unicode `notify;title;body`).
+            b"777" if params.len() > 2 && params[1] == b"notify" => {
+                let title = String::from_utf8_lossy(params[2]).into_owned();
+                let body = params.get(3).map(|param| String::from_utf8_lossy(param).into_owned());
+                self.handler.notify(title, body.unwrap_or_default());
             },
 
             // Get/set Foreground, Background, Cursor colors.

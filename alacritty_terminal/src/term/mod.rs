@@ -2302,6 +2302,13 @@ impl<T: EventListener> Handler for Term<T> {
     }
 
     #[inline]
+    fn notify(&mut self, title: String, body: String) {
+        trace!("Notification requested: title={title:?}, body={body:?}");
+
+        self.event_proxy.send_event(Event::Notify { title, body });
+    }
+
+    #[inline]
     fn push_title(&mut self) {
         trace!("Pushing '{:?}' onto title stack", self.title);
 

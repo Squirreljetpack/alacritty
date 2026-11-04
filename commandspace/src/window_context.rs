@@ -52,6 +52,8 @@ pub struct WindowContext {
     pub hovered_close: Option<usize>,
     pub tab_bar_hovered: bool,
     pub tab_bar_visible_until: Option<Instant>,
+    /// Notifications arrived while the window was hidden and have not been surfaced yet.
+    pub pending_notifications: bool,
     pub proxy: EventLoopProxy,
     modifiers: Modifiers,
     touch: TouchPurpose,
@@ -169,6 +171,7 @@ impl WindowContext {
             hovered_close: None,
             tab_bar_hovered: false,
             tab_bar_visible_until: None,
+            pending_notifications: false,
             message_buffer: Default::default(),
             event_queue: Default::default(),
             modifiers: Default::default(),
@@ -224,6 +227,48 @@ impl WindowContext {
         {
             self.tab_bar_visible_until = Some(Instant::now() + Duration::from_millis(delay_ms));
             self.dirty = true;
+            self.display.window.request_redraw();
+        }
+    }
+
+    /// Show the window, surfacing notification activity that happened while it was hidden.
+    pub fn show(&mut self) {
+        let was_visible = self.display.visible;
+        self.display.show();
+
+        if !was_visible && self.pending_notifications {
+            self.pending_notifications = false;
+            self.trigger_tab_bar_temporary_visibility();
+        }
+    }
+
+    /// Handle a desktop notification request from a tab.
+    pub fn notify(&mut self, tab_id: Option<TabId>, title: String, body: String) {
+        log::info!("Notification from tab {tab_id:?}: {title:?} {body:?}");
+
+        let index = match tab_id {
+            Some(id) => match self.tabs.iter().position(|tab| tab.id == id) {
+                Some(index) => index,
+                None => return,
+            },
+            None => self.active_tab_index,
+        };
+        self.tabs[index].pending_notification = true;
+        self.dirty = true;
+
+        if self.display.visible {
+            // Surface the tab bar with the same auto-hide delay as tab actions.
+            self.trigger_tab_bar_temporary_visibility();
+        } else {
+            // The notification can only be surfaced once the window is visible again.
+            self.pending_notifications = true;
+        }
+
+        if !self.display.visible || !self.display.is_focused {
+            self.display.window.set_urgent(true);
+        }
+
+        if self.display.window.has_frame {
             self.display.window.request_redraw();
         }
     }
@@ -363,13 +408,23 @@ impl WindowContext {
 
     /// Select tab by index.
     pub fn select_tab(&mut self, index: usize) {
-        if index < self.tabs.len() && index != self.active_tab_index {
+        if index >= self.tabs.len() {
+            return;
+        }
+
+        let was_pending = mem::take(&mut self.tabs[index].pending_notification);
+        self.pending_notifications = false;
+
+        if index != self.active_tab_index {
             self.active_tab_index = index;
             let title = self.active_tab().title.clone();
             if !self.active_tab().preserve_title {
                 self.display.window.set_title(title);
             }
             self.trigger_tab_bar_temporary_visibility();
+            self.dirty = true;
+            self.display.window.request_redraw();
+        } else if was_pending {
             self.dirty = true;
             self.display.window.request_redraw();
         }

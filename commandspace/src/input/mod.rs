@@ -401,7 +401,7 @@ impl<T: EventListener> Execute<T> for Action {
                     ctx.window().hold = false;
                     ctx.terminal_mut().exit();
                 },
-                WindowAction::Hide => ctx.window().set_visible(false),
+                WindowAction::Hide => ctx.display().hide(),
                 WindowAction::Toggle => {
                     ctx.window().set_minimized(true);
                 },

@@ -467,6 +467,29 @@ pub fn draw_tab_bar(
         }
     }
 
+    // Small dot marking tabs with notifications that have not been viewed yet.
+    let indicator_height = (7.0 * scale_factor).round().max(4.0);
+    let indicator_inset = 9.0 * scale_factor;
+    for (i, tab) in tabs.iter().enumerate() {
+        if !tab.pending_notification {
+            continue;
+        }
+
+        let rect = &tab_rects[i];
+        let x = rect.x + rect.width - indicator_inset - indicator_height;
+        let y = rect.y + (rect.height - indicator_height) / 2.0;
+        push_rounded_rect(
+            &mut rects,
+            x,
+            y,
+            indicator_height,
+            indicator_height,
+            indicator_height / 2.0,
+            config.colors.normal.blue,
+            1.0,
+        );
+    }
+
     // Draw background and indicator rectangles
     let metrics = display.glyph_cache.font_metrics();
     display.renderer.draw_rects(&display.size_info, &metrics, rects);
@@ -517,7 +540,10 @@ pub fn draw_tab_bar(
         let tab_width = rect.width;
         let close_x = rect.close_x;
 
-        let max_text_w = (tab_width - close_size - 32.0 * scale_factor).max(10.0);
+        let indicator_padding =
+            if tab.pending_notification { indicator_height + 8.0 * scale_factor } else { 0.0 };
+        let max_text_w =
+            (tab_width - close_size - 32.0 * scale_factor - indicator_padding).max(10.0);
         let display_title = display.glyph_cache.truncate_tab_text(&tab.title, max_text_w);
         let title_w = display.glyph_cache.measure_tab_text(&display_title);
 
