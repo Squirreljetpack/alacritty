@@ -9,7 +9,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use super::hint::Hint;
 use super::types::Program;
 
-#[derive(serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Write an escape sequence.
     #[serde(skip)]
@@ -143,7 +143,7 @@ pub enum Action {
 }
 
 /// Application window actions.
-#[derive(serde::Deserialize, Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Copy, Clone, PartialEq, Eq)]
 #[derive(strum_macros::EnumIter, strum_macros::IntoStaticStr)]
 pub enum WindowAction {
     /// Hide the current window.
@@ -461,11 +461,6 @@ fn common_keybindings() -> Vec<KeyBinding> {
         "-",    ModifiersState::CONTROL;                                                                 Action::DecreaseFontSize;
         "+" => KeyLocation::Numpad, ModifiersState::CONTROL;                                             Action::IncreaseFontSize;
         "-" => KeyLocation::Numpad, ModifiersState::CONTROL;                                             Action::DecreaseFontSize;
-        "t",    ModifiersState::CONTROL | ModifiersState::SHIFT;                                         Action::CreateTab;
-        "w",    ModifiersState::CONTROL | ModifiersState::SHIFT;                                         Action::CloseTab;
-        "l",    ModifiersState::CONTROL | ModifiersState::SHIFT;                                         Action::Window(WindowAction::ToggleMaximized);
-        "t",    ModifiersState::CONTROL;                                                                 Action::CreateTab;
-        "w",    ModifiersState::CONTROL;                                                                 Action::CloseTab;
     )
 }
 
@@ -505,10 +500,7 @@ pub fn platform_key_bindings() -> Vec<KeyBinding> {
         "h",    ModifiersState::META;                                         Action::Window(WindowAction::Hide);
         // "h",    ModifiersState::META   | ModifiersState::ALT;                 Action::HideOtherApplications;
         "m",    ModifiersState::META;                                         Action::Window(WindowAction::Minimize);
-        "l",    ModifiersState::META;                                         Action::Window(WindowAction::ToggleMaximized);
         "q",    ModifiersState::META;                                         Action::Window(WindowAction::Quit);
-        "w",    ModifiersState::META;                                         Action::CloseTab;
-        "t",    ModifiersState::META;                                         Action::CreateTab;
         "f",    ModifiersState::META, ~BindingMode::SEARCH;                   Action::SearchForward;
         "b",    ModifiersState::META, ~BindingMode::SEARCH;                   Action::SearchBackward;
         "+" => KeyLocation::Numpad, ModifiersState::META;                     Action::IncreaseFontSize;

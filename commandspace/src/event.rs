@@ -414,6 +414,7 @@ impl ApplicationHandler for Processor {
                             self.clear_config_messages();
 
                             self.config = Rc::new(config);
+                            log::set_max_level(self.config.debug.log_level);
 
                             for window_context in self.windows.values_mut() {
                                 window_context.update_config(self.config.clone());

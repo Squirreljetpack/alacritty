@@ -205,6 +205,7 @@ pub struct AlacrittyConfigGeneral {
     pub debug: Debug,
     pub default_command: Option<Program>,
     pub tabs: super::tab::TabConfig,
+    pub key_overrides: super::key_overrides::KeyOverrides,
 }
 
 /// Alacritty settings which should be set manually in the alacritty.toml

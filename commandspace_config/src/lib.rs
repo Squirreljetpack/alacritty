@@ -21,9 +21,11 @@ pub mod tab;
 
 mod bindings;
 pub mod global_bindings;
+pub mod key_overrides;
 mod mouse;
 
 pub use action::{Action, MouseAction, SearchAction, ViAction};
+pub use key_overrides::{KeyOverride, KeyOverrides};
 pub use tab::TabConfig;
 // #[cfg(test)]
 pub use bindings::Binding;

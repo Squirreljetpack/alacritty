@@ -59,7 +59,7 @@ pub fn specific_into_alacritty_config(
     specific: AlacrittyConfigSpecific,
     cfg: AlacrittyConfigGeneral,
 ) -> AlacrittyConfig {
-    let AlacrittyConfigSpecific { mouse, bell, hints, keyboard } = specific;
+    let AlacrittyConfigSpecific { mouse, bell, hints, mut keyboard } = specific;
     let AlacrittyConfigGeneral {
         env,
 
@@ -74,7 +74,9 @@ pub fn specific_into_alacritty_config(
         debug,
         default_command,
         tabs,
+        key_overrides,
     } = cfg;
+    key_overrides.apply_to(&mut keyboard.bindings.0);
     let mut terminal = Terminal::default();
     terminal.shell = Some(default_command.unwrap_or_else(default_program));
 
