@@ -53,6 +53,7 @@ pub fn tray() -> Result<(Tray, MenuIds), TrayError> {
         .with_menu(Box::new(menu))
         .with_tooltip("commandspace")
         .with_icon(icon)
+        .with_icon_as_template(true)
         .build()?;
 
     Ok((tray_icon, ids))
@@ -141,7 +142,7 @@ pub enum TrayError {
 
 fn load_icon() -> tray_icon::Icon {
     // Include the PNG bytes at compile time
-    const ICON_BYTES: &[u8] = include_bytes!("../extra/logo/commandspace-64.png");
+    const ICON_BYTES: &[u8] = include_bytes!("../extra/logo/commandspace-menu-64.png");
 
     // Decode the image
     let image = image::load_from_memory(ICON_BYTES).expect("Failed to decode icon").into_rgba8();

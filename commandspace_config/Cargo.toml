@@ -25,8 +25,7 @@
     matchmaker-partial-macros = { version = "0.1.4", path = "../../matchmaker/matchmaker-partial-macros" }
 
     # paths
-    cli_boilerplate_automation = { version = "0", features = [ "serde" ] }
-    dirs                       = "6.0.0"
+    cli_boilerplate_automation = { version = "0", features = [ "serde", "dirs" ] }
     which                      = "8.0.0"
 
     # todo: get rid of these by moving winit stuff out

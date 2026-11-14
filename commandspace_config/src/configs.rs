@@ -158,7 +158,7 @@ impl Default for Config {
             alacritty: Default::default(),
             bindings: Default::default(),
             misc: Default::default(),
-            data_dir: crate::paths::state_dir(),
+            data_dir: crate::paths::state_dir().to_path_buf(),
         }
     }
 }

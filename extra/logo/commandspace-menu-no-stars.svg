@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <!-- Centered hollow rounded chevron matching commandspace-512.png -->
+  <path
+    fill="#FFFFFF"
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    d="M 6.9 3.1 C 5.2 2.1 4.0 3.4 5.0 5.1 L 8.6 10.6 C 9.3 11.7 9.3 12.8 8.6 13.9 L 5.0 19.4 C 4.0 21.1 5.2 22.4 6.9 21.4 L 17.8 14.3 C 19.5 13.2 19.5 11.3 17.8 10.2 L 6.9 3.1 Z M 8.4 6.6 L 15.6 11.5 C 16.2 11.9 16.2 12.6 15.6 13.0 L 8.4 17.9 C 8.0 18.2 7.7 17.9 8.0 17.4 L 10.7 13.5 C 11.3 12.6 11.3 11.9 10.7 11.0 L 8.0 7.1 C 7.7 6.6 8.0 6.3 8.4 6.6 Z"
+  />
+</svg>

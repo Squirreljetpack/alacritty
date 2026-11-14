@@ -1,38 +1,24 @@
-use cba::{bath::find_root, bog::BogUnwrapExt, expr_as_path_fn};
+use cba::{bath::find_root, birs, bog::BogUnwrapExt, expr_as_path_fn};
 use std::{ffi::OsString, path::PathBuf};
 
 pub static BINARY_FULL: &str = "commandspace";
 
 // ---------------------- DIRS ----------------------
-// config defaults
-pub fn cache_dir() -> PathBuf {
-    dirs::cache_dir()
-        ._ebog("Failed to determine cache directory") // exit if failed to determine
-        .join(BINARY_FULL)
-}
+expr_as_path_fn!(
+    cache_dir,
+    birs::cache_dir(BINARY_FULL)._ebog("Failed to determine cache directory")
+);
 
-pub fn state_dir() -> PathBuf {
-    if let Some(ret) = dirs::state_dir() {
-        ret.join(BINARY_FULL)
-    } else {
-        dirs::home_dir()
-            ._ebog("Failed to determine state directory")
-            .join(".local")
-            .join("state")
-            .join(BINARY_FULL)
-    }
-}
-// --------------------------------
-pub fn config_dir() -> PathBuf {
-    if let Some(home) = dirs::home_dir() {
-        let config = home.join(".config").join(BINARY_FULL);
-        if config.exists() {
-            return config;
-        }
-    };
+expr_as_path_fn!(
+    state_dir,
+    birs::state_dir(BINARY_FULL)._ebog("Failed to determine state directory")
+);
 
-    dirs::config_dir()._ebog("Failed to determine config directory").join(BINARY_FULL)
-}
+expr_as_path_fn!(
+    config_dir,
+    birs::config_dir(BINARY_FULL)._ebog("Failed to determine config directory")
+);
+
 /// The theme presets, a directory beside the general config file. Users can drop their own TOML
 /// files in here.
 pub fn themes_dir() -> PathBuf {
@@ -68,7 +54,7 @@ pub fn commandspace_app_path() -> Option<PathBuf> {
 // the absolute home directory, or root
 expr_as_path_fn!(
     __home,
-    dirs::home_dir()
+    birs::home_dir()
         .or_else(find_root)
         .unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR_STR))
 );
