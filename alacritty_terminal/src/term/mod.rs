@@ -1106,14 +1106,6 @@ impl<T> Term<T> {
         }
     }
 
-    /// Whether the pending cluster is a single printable ASCII character.
-    #[inline]
-    fn pending_is_single_ascii(&self) -> bool {
-        self.pending_cluster.as_ref().is_some_and(|pending| {
-            pending.text.is_empty() && is_printable_ascii(self.grid[pending.origin].c)
-        })
-    }
-
     /// Append `c` to the pending grapheme cluster.
     ///
     /// Returns whether the character extended the cluster instead of starting a new one.
@@ -1364,11 +1356,15 @@ impl<T: EventListener> Handler for Term<T> {
         // Extend the cluster currently being assembled when grapheme clustering is enabled.
         let clustering = self.mode.contains(TermMode::GRAPHEME_CLUSTERING);
         if clustering {
-            // Two printable ASCII characters never share a grapheme cluster, so the common case
-            // never reaches the segmentation.
-            let ascii_pair = ascii && self.pending_is_single_ascii();
-            if !ascii_pair && self.extend_cluster(c) {
-                return;
+            if let Some(pending) = self.pending_cluster.as_ref() {
+                // Two printable ASCII characters never share a grapheme cluster, so the common
+                // case never reaches the segmentation.
+                let ascii_pair = ascii
+                    && pending.text.is_empty()
+                    && is_printable_ascii(self.grid[pending.origin].c);
+                if !ascii_pair && self.extend_cluster(c) {
+                    return;
+                }
             }
         } else {
             self.pending_cluster = None;
