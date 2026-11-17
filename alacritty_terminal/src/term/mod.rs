@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as Base64;
 use bitflags::bitflags;
 use log::{debug, trace};
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::GraphemeCursor;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::event::{Event, EventListener};
@@ -345,11 +345,18 @@ pub struct Term<T> {
 }
 
 /// Grapheme cluster that can still be extended by the next character.
+///
+/// The cluster is updated in place, keeping the text buffer's allocation across the characters
+/// written to a cell.
+#[derive(Default)]
 struct PendingCluster {
     /// Grid point the cluster's first codepoint was written to.
     origin: Point,
 
-    /// All codepoints written to the cluster's cell.
+    /// Every codepoint of the cluster, once it holds more than the cell's character.
+    ///
+    /// The cluster's first codepoint is the character of the cell at `origin`, so a cluster which
+    /// was not extended yet leaves the buffer empty and keeps its allocation for the next cluster.
     text: String,
 
     /// Number of cells the cluster occupies in the grid.
@@ -1099,51 +1106,92 @@ impl<T> Term<T> {
         }
     }
 
+    /// Whether the pending cluster is a single printable ASCII character.
+    #[inline]
+    fn pending_is_single_ascii(&self) -> bool {
+        self.pending_cluster.as_ref().is_some_and(|pending| {
+            pending.text.is_empty() && is_printable_ascii(self.grid[pending.origin].c)
+        })
+    }
+
     /// Append `c` to the pending grapheme cluster.
     ///
     /// Returns whether the character extended the cluster instead of starting a new one.
-    fn extend_cluster(&mut self, mut pending: PendingCluster, c: char) -> bool
+    fn extend_cluster(&mut self, c: char) -> bool
     where
         T: EventListener,
     {
+        let Some(pending) = self.pending_cluster.as_mut() else {
+            return false;
+        };
+
+        // The cell's character stands in for the cluster until it gains codepoints.
+        if pending.text.is_empty() {
+            pending.text.push(self.grid[pending.origin].c);
+        }
+
+        let prev_len = pending.text.len();
         pending.text.push(c);
 
-        // Stop extending once the cell would hold more than a single grapheme cluster.
-        if pending.text.graphemes(true).count() != 1 {
+        // A boundary at the previous end means `c` started a cluster of its own instead of
+        // extending this one.
+        let is_boundary = {
+            let text = pending.text.as_str();
+            GraphemeCursor::new(prev_len, text.len(), true).is_boundary(text, 0)
+        };
+        if !matches!(is_boundary, Ok(false)) {
+            // The cell's character is all the cluster holds.
+            pending.text.clear();
             return false;
         }
 
-        self.grid[pending.origin].push_zerowidth(c);
+        let mut origin = pending.origin;
+        let mut cell_width = pending.width;
+        let cluster_width = cluster_cell_width(pending.text.as_str());
+        // Settling the cluster in the grid can move the cursor and drop the pending cluster, so
+        // the text is set aside until the grid is updated.
+        let text = mem::take(&mut pending.text);
 
-        let width = cluster_cell_width(&pending.text);
-        match (pending.width, width) {
-            (1, 2) => self.promote_cluster(&mut pending),
+        self.grid[origin].push_zerowidth(c);
+
+        match (cell_width, cluster_width) {
+            // A cluster which cannot be displayed in two cells keeps its single cell.
+            (1, 2) => match self.promote_cluster(origin) {
+                Some(promoted) => (origin, cell_width) = (promoted, 2),
+                // The cluster keeps its single cell, which holds the codepoint regardless.
+                None => self.damage_cell(origin),
+            },
             (2, 1) => {
-                self.demote_cluster(pending.origin);
-                pending.width = 1;
+                self.demote_cluster(origin);
+                cell_width = 1;
             },
             // The cell changed without the cursor moving.
-            _ => self.damage_cell(pending.origin),
+            _ => self.damage_cell(origin),
         }
 
-        self.pending_cluster = Some(pending);
+        let pending = self.pending_cluster.get_or_insert_default();
+        pending.origin = origin;
+        pending.text = text;
+        pending.width = cell_width;
+
         true
     }
 
     /// Expand a one-cell cluster to two cells after it gained emoji presentation.
-    fn promote_cluster(&mut self, pending: &mut PendingCluster)
+    ///
+    /// Returns the cluster's new origin, or `None` when it cannot be displayed in two cells.
+    fn promote_cluster(&mut self, origin: Point) -> Option<Point>
     where
         T: EventListener,
     {
         let columns = self.columns();
-        let origin = pending.origin;
         let line = origin.line;
         let column = origin.column;
 
-        if column + 1 >= columns {
+        let origin = if column + 1 >= columns {
             // A wide cluster cannot be displayed without wrapping to the next line.
             if !self.mode.contains(TermMode::LINE_WRAP) {
-                return;
+                return None;
             }
 
             // Keep the wrapped half of the cluster inside of the current line.
@@ -1172,13 +1220,14 @@ impl<T> Term<T> {
                 self.write_flagged_blank(spacer, Flags::WIDE_CHAR_SPACER);
             }
 
-            pending.origin = wrapped;
             self.advance_wide_cursor(wrapped);
 
             // The cluster occupies the leading cells of the wrapped row; in insert mode the shift
             // extends this range to the end of the row. The pre-wrap row is already damaged by
             // the `wrapline` cursor movement.
             self.damage.damage_line(wrapped.line.0 as usize, 0, damaged_to);
+
+            wrapped
         } else {
             // Make room for the second cell of the cluster in insert mode.
             if self.mode.contains(TermMode::INSERT) && column + 2 < columns {
@@ -1196,9 +1245,11 @@ impl<T> Term<T> {
             self.advance_wide_cursor(origin);
 
             self.damage.damage_line(line.0 as usize, column.0, column.0 + 1);
-        }
 
-        pending.width = 2;
+            origin
+        };
+
+        Some(origin)
     }
 
     /// Shrink a two-cell cluster back to one cell after it lost emoji presentation.
@@ -1271,6 +1322,14 @@ impl<T> Dimensions for Term<T> {
     }
 }
 
+/// Whether `c` is a printable ASCII character, which always occupies a single cell.
+///
+/// The special character and line drawing charset maps them to glyphs which are just as wide.
+#[inline]
+fn is_printable_ascii(c: char) -> bool {
+    matches!(c, ' '..='~')
+}
+
 /// Width of a grapheme cluster in cells.
 ///
 /// The width is `UnicodeWidthStr::width` (`unicode-width 0.2.3`), clamped to the 0 to 2 cells a
@@ -1285,28 +1344,41 @@ fn cluster_cell_width(cluster: &str) -> usize {
 
 impl<T: EventListener> Handler for Term<T> {
     /// A character to be displayed.
-    #[inline(never)]
+    #[inline]
     fn input(&mut self, c: char) {
+        // Printable ASCII always occupies a single cell, even through the special character and
+        // line drawing charset, so its width never has to be looked up.
+        let ascii = is_printable_ascii(c);
+
         // Characters without a width are control characters and never reach the grid.
-        let Some(width) = c.width() else {
-            self.pending_cluster = None;
-            return;
+        let width = if ascii {
+            1
+        } else {
+            let Some(width) = c.width() else {
+                self.pending_cluster = None;
+                return;
+            };
+            width
         };
 
         // Extend the cluster currently being assembled when grapheme clustering is enabled.
-        if self.mode.contains(TermMode::GRAPHEME_CLUSTERING) {
-            if let Some(pending) = self.pending_cluster.take() {
-                if self.extend_cluster(pending, c) {
-                    return;
-                }
+        let clustering = self.mode.contains(TermMode::GRAPHEME_CLUSTERING);
+        if clustering {
+            // Two printable ASCII characters never share a grapheme cluster, so the common case
+            // never reaches the segmentation.
+            let ascii_pair = ascii && self.pending_is_single_ascii();
+            if !ascii_pair && self.extend_cluster(c) {
+                return;
             }
+        } else {
+            self.pending_cluster = None;
         }
-
-        // A new cell always terminates the previous cluster.
-        self.pending_cluster = None;
 
         // Handle zero-width characters.
         if width == 0 {
+            // A zero-width character starting a cluster of its own never joins the previous one.
+            self.pending_cluster = None;
+
             // Get previous column.
             let mut column = self.grid.cursor.point.column;
             if !self.grid.cursor.input_needs_wrap {
@@ -1346,6 +1418,8 @@ impl<T: EventListener> Handler for Term<T> {
             } else {
                 // Prevent out of bounds crash when linewrapping is disabled.
                 self.grid.cursor.input_needs_wrap = true;
+                // The dropped wide character still ends the cluster of the cell it followed.
+                self.pending_cluster = None;
                 return;
             }
         }
@@ -1373,11 +1447,15 @@ impl<T: EventListener> Handler for Term<T> {
             self.grid.cursor.input_needs_wrap = true;
         }
 
-        if self.mode.contains(TermMode::GRAPHEME_CLUSTERING) {
-            // Line drawing charsets replace the codepoint that ends up in the cell.
-            let text = String::from(self.grid[origin].c);
+        if clustering {
             // The grid never stores more than two cells per cluster.
-            self.pending_cluster = Some(PendingCluster { origin, text, width: width.min(2) });
+            let width = width.min(2);
+
+            // The cell holds the cluster's character, so its text starts out empty.
+            let pending = self.pending_cluster.get_or_insert_default();
+            pending.origin = origin;
+            pending.text.clear();
+            pending.width = width;
         }
     }
 
@@ -3085,7 +3163,6 @@ mod tests {
         term.input('a');
 
         assert_eq!(term.grid()[cursor].c, '▒');
-        assert_eq!(term.pending_cluster.as_ref().unwrap().text, "▒");
     }
 
     #[test]
@@ -3707,7 +3784,8 @@ mod tests {
         term.input('b');
         assert_eq!(term.grid[Line(0)][Column(0)].zerowidth(), Some(&['\u{0301}'][..]));
         assert_eq!(term.pending_cluster.as_ref().unwrap().origin, Point::new(Line(0), Column(1)));
-        assert_eq!(term.pending_cluster.as_ref().unwrap().text, "b");
+        assert_eq!(term.grid[Line(0)][Column(1)].c, 'b');
+        assert_eq!(term.grid[Line(0)][Column(1)].zerowidth(), None);
         assert_eq!(term.pending_cluster.as_ref().unwrap().width, 1);
     }
 
@@ -3843,6 +3921,30 @@ mod tests {
         assert!(!cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER));
         assert_eq!(term.pending_cluster.as_ref().unwrap().width, 1);
         assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(2)));
+    }
+
+    #[test]
+    fn wide_char_without_line_wrap_drops_cluster() {
+        let size = TermSize::new(3, 2);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        term.unset_private_mode(NamedPrivateMode::LineWrap.into());
+
+        // A single-cell cluster in the last column, which the dropped wide character interrupts.
+        term.goto(0, 2);
+        term.input('a');
+        assert_eq!(term.pending_cluster.as_ref().unwrap().origin, Point::new(Line(0), Column(2)));
+
+        // The wide character does not fit, so it is dropped along with the cluster it followed.
+        term.input('🚀');
+        assert!(term.pending_cluster.is_none());
+        assert!(term.grid.cursor.input_needs_wrap);
+        assert_eq!(term.grid[Line(0)][Column(2)].c, 'a');
+        assert_eq!(term.grid[Line(0)][Column(2)].zerowidth(), None);
+
+        // The mark reaches the last cell through the zero-width path instead of the cell's
+        // cluster, which the dropped wide character terminated.
+        term.input('\u{0301}');
+        assert!(term.pending_cluster.is_none());
     }
 
     #[test]
