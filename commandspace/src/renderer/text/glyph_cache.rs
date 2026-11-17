@@ -40,13 +40,41 @@ pub struct Glyph {
     pub advance: i16,
 }
 
+/// Whether `zerowidth` turns its cell into a cluster that must be shaped as a whole.
+///
+/// Simple combining diacritics are overlaid onto the base character, but sequences which the
+/// font has to shape (or which pick a presentation) have to be rasterized in one piece.
+pub fn needs_cluster_shaping(zerowidth: &[char]) -> bool {
+    zerowidth.iter().any(|character| {
+        matches!(
+            character,
+            '\u{200D}'                    // Zero width joiner
+                | '\u{1F1E6}'..='\u{1F1FF}' // Regional indicators (flags)
+                | '\u{FE0E}' | '\u{FE0F}' // Variation selectors 15 (text) / 16 (emoji)
+                | '\u{1F3FB}'..='\u{1F3FF}' // Fitzpatrick skin tone modifiers
+                | '\u{FF9E}' | '\u{FF9F}' // Halfwidth katakana voiced marks
+                | '\u{20E3}'               // Combining enclosing keycap
+                | '\u{E0020}'..='\u{E007F}' // Tags (subdivision flag sequences)
+        )
+    })
+}
+
+/// Font, size and cell span identifying the clusters sharing a shaped glyph.
+type ClusterKey = (FontKey, Size, u8);
+
+/// Cluster glyphs of a single font, size and cell span, keyed by their text.
+type ClusterGlyphs = HashMap<Box<str>, Glyph, RandomState>;
+
 /// Naïve glyph cache.
 ///
-/// Currently only keyed by `char`, and thus not possible to hold different
-/// representations of the same code point.
+/// Single code points are keyed by [`GlyphKey`], while clusters which have to be shaped as a
+/// whole are keyed by the font face, the size, the number of cells they span, and their text.
 pub struct GlyphCache {
     /// Cache of buffered glyphs.
     cache: HashMap<GlyphKey, Glyph, RandomState>,
+
+    /// Cache of buffered cluster glyphs, grouped by the font, size and span of their cluster.
+    cluster_cache: HashMap<ClusterKey, ClusterGlyphs, RandomState>,
 
     /// Rasterizer for loading new glyphs.
     rasterizer: Rasterizer,
@@ -144,6 +172,7 @@ impl GlyphCache {
 
         Ok(Self {
             cache: Default::default(),
+            cluster_cache: Default::default(),
             rasterizer,
             font_size: font.size(),
             font_key: regular,
@@ -428,20 +457,31 @@ impl GlyphCache {
         )
     }
 
+    /// Move a rasterized glyph into the coordinate system of its cell.
+    fn position_glyph(
+        mut glyph: RasterizedGlyph,
+        metrics: Metrics,
+        glyph_offset: Delta<i8>,
+    ) -> RasterizedGlyph {
+        glyph.left += i32::from(glyph_offset.x);
+        glyph.top += i32::from(glyph_offset.y);
+        glyph.top -= metrics.descent as i32;
+
+        glyph
+    }
+
     /// Load a glyph using the metrics and offset for the font that produced it.
     fn load_glyph_with_metrics<L>(
         &self,
         loader: &mut L,
-        mut glyph: RasterizedGlyph,
+        glyph: RasterizedGlyph,
         metrics: Metrics,
         glyph_offset: Delta<i8>,
     ) -> Glyph
     where
         L: LoadGlyph + ?Sized,
     {
-        glyph.left += i32::from(glyph_offset.x);
-        glyph.top += i32::from(glyph_offset.y);
-        glyph.top -= metrics.descent as i32;
+        let mut glyph = Self::position_glyph(glyph, metrics, glyph_offset);
 
         // The metrics of zero-width characters are based on rendering
         // the character after the current cell, with the anchor at the
@@ -454,6 +494,55 @@ impl GlyphCache {
 
         // Add glyph to cache.
         loader.load_glyph(&glyph)
+    }
+
+    /// Load a shaped cluster glyph, using the grid font's metrics and offset.
+    ///
+    /// Shaped clusters are laid out for their cells by the backend, so the zero-width anchor
+    /// shift of individual combining characters does not apply to them.
+    fn load_cluster_glyph<L>(&self, loader: &mut L, glyph: RasterizedGlyph) -> Glyph
+    where
+        L: LoadGlyph + ?Sized,
+    {
+        let glyph = Self::position_glyph(glyph, self.metrics, self.glyph_offset);
+        loader.load_glyph(&glyph)
+    }
+
+    /// Get a glyph for a multi-codepoint cluster, shaped as a whole.
+    ///
+    /// Clusters are shaped by the rasterizer, so ligatures, emoji sequences and variation
+    /// selectors are rasterized as one glyph instead of overlapping code points.
+    pub fn get_cluster<L>(
+        &mut self,
+        font_key: FontKey,
+        cluster: &str,
+        expected_cells: u8,
+        loader: &mut L,
+    ) -> Glyph
+    where
+        L: LoadGlyph + ?Sized,
+    {
+        let cache_key = (font_key, self.font_size, expected_cells);
+
+        let cached = self.cluster_cache.get(&cache_key).and_then(|glyphs| glyphs.get(cluster));
+        if let Some(glyph) = cached {
+            return *glyph;
+        }
+
+        let rasterized =
+            self.rasterizer.get_cluster_glyph(cluster, font_key, self.font_size, expected_cells);
+
+        let glyph = match rasterized {
+            Ok(rasterized) => self.load_cluster_glyph(loader, rasterized),
+            Err(err) => {
+                error!("Failed to shape cluster {cluster:?}: {err}");
+
+                let missing_key = GlyphKey { font_key, size: self.font_size, character: '\0' };
+                self.get(missing_key, loader, true)
+            },
+        };
+
+        *self.cluster_cache.entry(cache_key).or_default().entry(cluster.into()).or_insert(glyph)
     }
 
     /// Get a glyph from the dedicated tab font.
@@ -527,6 +616,7 @@ impl GlyphCache {
     pub fn reset_glyph_cache<L: LoadGlyph>(&mut self, loader: &mut L) {
         loader.clear();
         self.cache = Default::default();
+        self.cluster_cache = Default::default();
 
         self.load_common_glyphs(loader);
     }
@@ -591,6 +681,40 @@ impl GlyphCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cluster_shaping_detection() {
+        // Complex sequences are shaped as a whole.
+        for zerowidth in [
+            vec!['\u{200D}', '\u{1F469}'],               // ZWJ
+            vec!['\u{1F1E9}', '\u{1F1EA}'],              // Regional indicators
+            vec!['\u{FE0E}'],                            // VS15
+            vec!['\u{FE0F}'],                            // VS16
+            vec!['\u{1F3FB}'],                           // Fitzpatrick skin tone
+            vec!['\u{FF9E}'],                            // Halfwidth katakana voiced mark
+            vec!['\u{FF9F}'],                            // Halfwidth katakana semi-voiced mark
+            vec!['\u{20E3}'],                            // Keycap
+            vec!['\u{0301}', '\u{FE0F}'],                // Simple diacritic next to VS16
+            vec!['\u{E0067}', '\u{E0062}', '\u{E007F}'], // Subdivision flag tag sequence
+        ] {
+            assert!(needs_cluster_shaping(&zerowidth), "{zerowidth:?} should be shaped");
+        }
+
+        // Single code points are overlaid onto the base character instead.
+        for zerowidth in [
+            vec![],
+            vec!['\u{0301}'],
+            vec!['\u{0301}', '\u{0327}'],
+            vec!['\u{1F1E5}'],
+            vec!['\u{1F3FA}'],
+            vec!['\u{FF9D}'],
+            vec!['\u{20E2}'],
+            vec!['\u{E001F}'],
+            vec!['\u{E0080}'],
+        ] {
+            assert!(!needs_cluster_shaping(&zerowidth), "{zerowidth:?} should not be shaped");
+        }
+    }
 
     #[test]
     fn test_tab_font_advance() {

@@ -42,7 +42,7 @@ impl ConfigMonitor {
         };
 
         let join_handle = thread::spawn_named("config watcher", move || {
-            if let Err(err) = watcher.watch(&config_dir(), RecursiveMode::NonRecursive) {
+            if let Err(err) = watcher.watch(config_dir(), RecursiveMode::NonRecursive) {
                 debug!("Unable to watch config directory: {err}");
             }
 

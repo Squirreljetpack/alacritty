@@ -500,14 +500,14 @@ impl ApplicationHandler for Processor {
                                     <= self.extra.lost_focus_ignore_duration
                             });
 
-                            let show = if !window_context.display.visible {
-                                // A hidden window stays hidden when the focus-loss handler just
-                                // hid it for this press; otherwise the hotkey brings it back.
-                                !(self.config.window.hide_on_focus_lost && focus_lost_recently)
-                            } else {
+                            let show = if window_context.display.visible {
                                 // Dismiss a visible window unless it is unfocused and has been for
                                 // longer than the ignore duration.
                                 !window_context.display.is_focused && !focus_lost_recently
+                            } else {
+                                // A hidden window stays hidden when the focus-loss handler just
+                                // hid it for this press; otherwise the hotkey brings it back.
+                                !(self.config.window.hide_on_focus_lost && focus_lost_recently)
                             };
                             if show {
                                 window_context.show()

@@ -190,14 +190,30 @@ pub trait TextRenderApi<T: TextRenderBatch>: LoadGlyph {
         let mut glyph_key =
             GlyphKey { font_key, size: glyph_cache.font_size, character: cell.character };
 
+        let zerowidth =
+            cell.extra.as_mut().and_then(|extra| extra.zerowidth.take()).filter(|_| !hidden);
+
+        // Complex clusters have to be shaped as a single glyph, while simple combining diacritics
+        // are overlaid onto the base glyph.
+        if zerowidth.as_deref().is_some_and(glyph_cache::needs_cluster_shaping) {
+            let mut cluster =
+                String::with_capacity(4 * (1 + zerowidth.as_ref().map_or(0, Vec::len)));
+            cluster.push(cell.character);
+            cluster.extend(zerowidth.iter().flatten());
+
+            let expected_cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+            let glyph = glyph_cache.get_cluster(font_key, &cluster, expected_cells, self);
+            self.add_render_item(&cell, &glyph, size_info);
+
+            return;
+        }
+
         // Add cell to batch.
         let glyph = glyph_cache.get(glyph_key, self, true);
         self.add_render_item(&cell, &glyph, size_info);
 
         // Render visible zero-width characters.
-        if let Some(zerowidth) =
-            cell.extra.as_mut().and_then(|extra| extra.zerowidth.take().filter(|_| !hidden))
-        {
+        if let Some(zerowidth) = zerowidth {
             for character in zerowidth {
                 glyph_key.character = character;
                 let glyph = glyph_cache.get(glyph_key, self, false);
