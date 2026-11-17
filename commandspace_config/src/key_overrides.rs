@@ -30,7 +30,7 @@ pub struct KeyOverrides(pub Vec<KeyOverride>);
 impl Default for KeyOverrides {
     fn default() -> Self {
         #[cfg(target_os = "macos")]
-        let defaults = vec![
+        let mut defaults = vec![
             KeyOverride {
                 hotkey: HotKey::new(Modifiers::META, Code::KeyT),
                 action: Action::CreateTab,
@@ -54,7 +54,7 @@ impl Default for KeyOverrides {
         ];
 
         #[cfg(not(target_os = "macos"))]
-        let defaults = vec![
+        let mut defaults = vec![
             KeyOverride {
                 hotkey: HotKey::new(Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyT),
                 action: Action::CreateTab,
@@ -76,6 +76,11 @@ impl Default for KeyOverrides {
                 action: Action::Window(crate::action::WindowAction::ToggleMaximized),
             },
         ];
+
+        defaults.push(KeyOverride {
+            hotkey: HotKey::new(Modifiers::CONTROL, Code::KeyV),
+            action: Action::Paste,
+        });
 
         Self(defaults)
     }

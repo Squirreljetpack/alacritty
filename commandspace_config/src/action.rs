@@ -500,7 +500,6 @@ pub fn platform_key_bindings() -> Vec<KeyBinding> {
         "h",    ModifiersState::META;                                         Action::Window(WindowAction::Hide);
         // "h",    ModifiersState::META   | ModifiersState::ALT;                 Action::HideOtherApplications;
         "m",    ModifiersState::META;                                         Action::Window(WindowAction::Minimize);
-        "q",    ModifiersState::META;                                         Action::Window(WindowAction::Quit);
         "f",    ModifiersState::META, ~BindingMode::SEARCH;                   Action::SearchForward;
         "b",    ModifiersState::META, ~BindingMode::SEARCH;                   Action::SearchBackward;
         "+" => KeyLocation::Numpad, ModifiersState::META;                     Action::IncreaseFontSize;
