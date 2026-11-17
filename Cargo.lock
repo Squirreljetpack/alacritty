@@ -50,6 +50,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "smallvec",
+ "unicode-segmentation",
  "unicode-width",
  "vte-graphics-cs",
  "windows-sys 0.59.0",
@@ -940,6 +941,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "once_cell",
  "pkg-config",
+ "unicode-width",
  "winapi",
  "yeslogic-fontconfig-sys",
 ]

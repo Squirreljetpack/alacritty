@@ -766,7 +766,7 @@ pub trait Handler {
             }
             buf.push_str("],");
         }
-        debug!("[osc_unhandled]: [{}]", &buf);
+        debug!("[osc_unhandled]: [{}]", buf);
     }
 
     // Set SCP control.
@@ -956,6 +956,7 @@ impl PrivateMode {
             1049 => Self::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor),
             2004 => Self::Named(NamedPrivateMode::BracketedPaste),
             2026 => Self::Named(NamedPrivateMode::SyncUpdate),
+            2027 => Self::Named(NamedPrivateMode::GraphemeClustering),
             _ => Self::Unknown(mode),
         }
     }
@@ -1007,6 +1008,8 @@ pub enum NamedPrivateMode {
     BracketedPaste = 2004,
     /// The mode is handled automatically by [`Processor`].
     SyncUpdate = 2026,
+    /// Grapheme cluster processing (DECSET 2027).
+    GraphemeClustering = 2027,
 }
 
 /// Mode for clearing line.

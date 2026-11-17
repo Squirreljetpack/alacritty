@@ -11,7 +11,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as Base64;
 use bitflags::bitflags;
 use log::{debug, trace};
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::event::{Event, EventListener};
 use crate::graphics::{Graphics, UpdateQueues, sixel};
@@ -79,6 +80,7 @@ bitflags! {
         const REPORT_ALTERNATE_KEYS   = 1 << 20;
         const REPORT_ALL_KEYS_AS_ESC  = 1 << 21;
         const REPORT_ASSOCIATED_TEXT  = 1 << 22;
+        const GRAPHEME_CLUSTERING     = 1 << 23;
         const SIXEL_DISPLAY           = 1 << 28;
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
@@ -119,6 +121,7 @@ impl Default for TermMode {
             | TermMode::LINE_WRAP
             | TermMode::ALTERNATE_SCROLL
             | TermMode::URGENCY_HINTS
+            | TermMode::GRAPHEME_CLUSTERING
     }
 }
 
@@ -336,6 +339,21 @@ pub struct Term<T> {
 
     /// In-progress Sixel data stream.
     pub(crate) sixel: sixel::Session,
+
+    /// Grapheme cluster being assembled in the grid.
+    pending_cluster: Option<PendingCluster>,
+}
+
+/// Grapheme cluster that can still be extended by the next character.
+struct PendingCluster {
+    /// Grid point the cluster's first codepoint was written to.
+    origin: Point,
+
+    /// All codepoints written to the cluster's cell.
+    text: String,
+
+    /// Number of cells the cluster occupies in the grid.
+    width: usize,
 }
 
 /// Configuration options for the [`Term`].
@@ -452,6 +470,7 @@ impl<T> Term<T> {
             mode: Default::default(),
             graphics: Graphics::new(dimensions),
             sixel: Default::default(),
+            pending_cluster: Default::default(),
         }
     }
 
@@ -703,6 +722,7 @@ impl<T> Term<T> {
         self.vi_mode_cursor.point.line += delta;
 
         let is_alt = self.mode.contains(TermMode::ALT_SCREEN);
+        self.pending_cluster = None;
         self.grid.resize(!is_alt, num_lines, num_cols);
         self.inactive_grid.resize(is_alt, num_lines, num_cols);
 
@@ -760,6 +780,7 @@ impl<T> Term<T> {
         mem::swap(&mut self.grid, &mut self.inactive_grid);
         self.mode ^= TermMode::ALT_SCREEN;
         self.selection = None;
+        self.pending_cluster = None;
         self.mark_fully_damaged();
     }
 
@@ -770,6 +791,7 @@ impl<T> Term<T> {
     #[inline]
     fn scroll_down_relative(&mut self, origin: Line, mut lines: usize) {
         trace!("Scrolling down relative: origin={origin}, lines={lines}");
+        self.pending_cluster = None;
 
         lines = cmp::min(lines, (self.scroll_region.end - self.scroll_region.start).0 as usize);
         lines = cmp::min(lines, (self.scroll_region.end - origin).0 as usize);
@@ -798,6 +820,7 @@ impl<T> Term<T> {
     #[inline]
     fn scroll_up_relative(&mut self, origin: Line, mut lines: usize) {
         trace!("Scrolling up relative: origin={origin}, lines={lines}");
+        self.pending_cluster = None;
 
         lines = cmp::min(lines, (self.scroll_region.end - self.scroll_region.start).0 as usize);
 
@@ -828,6 +851,7 @@ impl<T> Term<T> {
 
         // Clear grid.
         self.grid.reset_region(..);
+        self.pending_cluster = None;
         self.mark_fully_damaged();
     }
 
@@ -993,6 +1017,7 @@ impl<T> Term<T> {
         }
 
         trace!("Wrapping input");
+        self.pending_cluster = None;
 
         self.grid.cursor_cell().flags.insert(Flags::WRAPLINE);
 
@@ -1046,12 +1071,173 @@ impl<T> Term<T> {
         cursor_cell.extra = extra;
     }
 
+    /// Write a blank cell derived from the cursor template with `flags` added at `point`.
+    fn write_flagged_blank(&mut self, point: Point, flags: Flags) {
+        let template = &self.grid.cursor.template;
+        self.grid[point] = Cell {
+            c: ' ',
+            fg: template.fg,
+            bg: template.bg,
+            flags: template.flags | flags,
+            extra: template.extra.clone(),
+        };
+    }
+
+    /// Shift the cells of `line` from `column` onwards to the right by `amount` cells.
+    ///
+    /// The cells of the leftmost `amount` positions are left in place for the caller to
+    /// overwrite, while the cells pushed past the end of the line are dropped.
+    fn shift_row_right(&mut self, line: Line, column: Column, amount: usize) {
+        let columns = self.columns();
+        if amount == 0 || amount >= columns {
+            return;
+        }
+
+        let row = &mut self.grid[line][..];
+        for col in (column.0..columns - amount).rev() {
+            row.swap(col + amount, col);
+        }
+    }
+
+    /// Append `c` to the pending grapheme cluster.
+    ///
+    /// Returns whether the character extended the cluster instead of starting a new one.
+    fn extend_cluster(&mut self, mut pending: PendingCluster, c: char) -> bool
+    where
+        T: EventListener,
+    {
+        pending.text.push(c);
+
+        // Stop extending once the cell would hold more than a single grapheme cluster.
+        if pending.text.graphemes(true).count() != 1 {
+            return false;
+        }
+
+        self.grid[pending.origin].push_zerowidth(c);
+
+        let width = cluster_cell_width(&pending.text);
+        match (pending.width, width) {
+            (1, 2) => self.promote_cluster(&mut pending),
+            (2, 1) => {
+                self.demote_cluster(pending.origin);
+                pending.width = 1;
+            },
+            // The cell changed without the cursor moving.
+            _ => self.damage_cell(pending.origin),
+        }
+
+        self.pending_cluster = Some(pending);
+        true
+    }
+
+    /// Expand a one-cell cluster to two cells after it gained emoji presentation.
+    fn promote_cluster(&mut self, pending: &mut PendingCluster)
+    where
+        T: EventListener,
+    {
+        let columns = self.columns();
+        let origin = pending.origin;
+        let line = origin.line;
+        let column = origin.column;
+
+        if column + 1 >= columns {
+            // A wide cluster cannot be displayed without wrapping to the next line.
+            if !self.mode.contains(TermMode::LINE_WRAP) {
+                return;
+            }
+
+            // Keep the wrapped half of the cluster inside of the current line.
+            let moved = self.grid[origin].clone();
+            self.write_flagged_blank(origin, Flags::LEADING_WIDE_CHAR_SPACER);
+            self.wrapline();
+
+            let wrapped = Point::new(self.grid.cursor.point.line, Column(0));
+
+            // Make room for the widened cluster on the wrapped line in insert mode, which
+            // shifts every cell of that line after the ones this cluster occupies.
+            let damaged_to = if self.mode.contains(TermMode::INSERT) {
+                self.shift_row_right(wrapped.line, wrapped.column, 2);
+                columns - 1
+            } else {
+                columns.min(2) - 1
+            };
+
+            let mut cell = moved;
+            cell.flags.remove(Flags::WRAPLINE);
+            cell.flags.insert(Flags::WIDE_CHAR);
+            self.grid[wrapped] = cell;
+
+            if columns >= 2 {
+                let spacer = Point::new(wrapped.line, Column(1));
+                self.write_flagged_blank(spacer, Flags::WIDE_CHAR_SPACER);
+            }
+
+            pending.origin = wrapped;
+            self.advance_wide_cursor(wrapped);
+
+            // The cluster occupies the leading cells of the wrapped row; in insert mode the shift
+            // extends this range to the end of the row. The pre-wrap row is already damaged by
+            // the `wrapline` cursor movement.
+            self.damage.damage_line(wrapped.line.0 as usize, 0, damaged_to);
+        } else {
+            // Make room for the second cell of the cluster in insert mode.
+            if self.mode.contains(TermMode::INSERT) && column + 2 < columns {
+                self.shift_row_right(line, column + 1, 1);
+            }
+
+            // Drop the second half of a wide character the cluster expands into.
+            let next = Point::new(line, column + 1);
+            if self.grid[next].flags.contains(Flags::WIDE_CHAR) && column + 2 < columns {
+                self.grid[line][column + 2].flags.remove(Flags::WIDE_CHAR_SPACER);
+            }
+
+            self.grid[origin].flags.insert(Flags::WIDE_CHAR);
+            self.write_flagged_blank(next, Flags::WIDE_CHAR_SPACER);
+            self.advance_wide_cursor(origin);
+
+            self.damage.damage_line(line.0 as usize, column.0, column.0 + 1);
+        }
+
+        pending.width = 2;
+    }
+
+    /// Shrink a two-cell cluster back to one cell after it lost emoji presentation.
+    fn demote_cluster(&mut self, origin: Point) {
+        let columns = self.columns();
+        self.grid[origin].flags.remove(Flags::WIDE_CHAR);
+
+        if origin.column + 1 < columns {
+            self.grid[origin.line][origin.column + 1] = self.grid.cursor.template.bg.into();
+        }
+
+        // Move the cursor back onto the cell following the demoted cluster.
+        let column = cmp::min(origin.column + 1, self.last_column());
+        self.grid.cursor.point = Point::new(origin.line, column);
+        self.grid.cursor.input_needs_wrap = false;
+
+        self.damage.damage_line(origin.line.0 as usize, origin.column.0, column.0);
+    }
+
+    /// Place the cursor behind a two-cell cluster starting at `origin`.
+    fn advance_wide_cursor(&mut self, origin: Point) {
+        let columns = self.columns();
+        self.grid.cursor.point =
+            Point::new(origin.line, cmp::min(origin.column + 2, self.last_column()));
+        self.grid.cursor.input_needs_wrap = origin.column + 2 >= columns;
+    }
+
     #[inline]
     fn damage_cursor(&mut self) {
         // The normal cursor coordinates are always in viewport.
         let point =
             Point::new(self.grid.cursor.point.line.0 as usize, self.grid.cursor.point.column);
         self.damage.damage_point(point);
+    }
+
+    /// Damage a single grid cell.
+    #[inline]
+    fn damage_cell(&mut self, point: Point) {
+        self.damage.damage_line(point.line.0 as usize, point.column.0, point.column.0);
     }
 
     #[inline]
@@ -1085,15 +1271,39 @@ impl<T> Dimensions for Term<T> {
     }
 }
 
+/// Width of a grapheme cluster in cells.
+///
+/// The width is `UnicodeWidthStr::width` (`unicode-width 0.2.3`), clamped to the 0 to 2 cells a
+/// grid cell pair can hold.
+fn cluster_cell_width(cluster: &str) -> usize {
+    if cluster.is_empty() {
+        return 0;
+    }
+
+    UnicodeWidthStr::width(cluster).clamp(1, 2)
+}
+
 impl<T: EventListener> Handler for Term<T> {
     /// A character to be displayed.
     #[inline(never)]
     fn input(&mut self, c: char) {
-        // Number of cells the char will occupy.
-        let width = match c.width() {
-            Some(width) => width,
-            None => return,
+        // Characters without a width are control characters and never reach the grid.
+        let Some(width) = c.width() else {
+            self.pending_cluster = None;
+            return;
         };
+
+        // Extend the cluster currently being assembled when grapheme clustering is enabled.
+        if self.mode.contains(TermMode::GRAPHEME_CLUSTERING) {
+            if let Some(pending) = self.pending_cluster.take() {
+                if self.extend_cluster(pending, c) {
+                    return;
+                }
+            }
+        }
+
+        // A new cell always terminates the previous cluster.
+        self.pending_cluster = None;
 
         // Handle zero-width characters.
         if width == 0 {
@@ -1120,33 +1330,31 @@ impl<T: EventListener> Handler for Term<T> {
 
         // If in insert mode, first shift cells to the right.
         let columns = self.columns();
-        if self.mode.contains(TermMode::INSERT) && self.grid.cursor.point.column + width < columns {
-            let line = self.grid.cursor.point.line;
-            let col = self.grid.cursor.point.column;
-            let row = &mut self.grid[line][..];
+        let point = self.grid.cursor.point;
+        if self.mode.contains(TermMode::INSERT) && point.column + width < columns {
+            self.shift_row_right(point.line, point.column, width);
+        }
 
-            for col in (col.0..(columns - width)).rev() {
-                row.swap(col + width, col);
+        // Wide characters which do not fit into the last column wrap to the next line first.
+        if width == 2 && self.grid.cursor.point.column + 1 >= columns {
+            if self.mode.contains(TermMode::LINE_WRAP) {
+                // Insert placeholder before wide char if glyph does not fit in this row.
+                self.grid.cursor.template.flags.insert(Flags::LEADING_WIDE_CHAR_SPACER);
+                self.write_at_cursor(' ');
+                self.grid.cursor.template.flags.remove(Flags::LEADING_WIDE_CHAR_SPACER);
+                self.wrapline();
+            } else {
+                // Prevent out of bounds crash when linewrapping is disabled.
+                self.grid.cursor.input_needs_wrap = true;
+                return;
             }
         }
+
+        let origin = self.grid.cursor.point;
 
         if width == 1 {
             self.write_at_cursor(c);
         } else {
-            if self.grid.cursor.point.column + 1 >= columns {
-                if self.mode.contains(TermMode::LINE_WRAP) {
-                    // Insert placeholder before wide char if glyph does not fit in this row.
-                    self.grid.cursor.template.flags.insert(Flags::LEADING_WIDE_CHAR_SPACER);
-                    self.write_at_cursor(' ');
-                    self.grid.cursor.template.flags.remove(Flags::LEADING_WIDE_CHAR_SPACER);
-                    self.wrapline();
-                } else {
-                    // Prevent out of bounds crash when linewrapping is disabled.
-                    self.grid.cursor.input_needs_wrap = true;
-                    return;
-                }
-            }
-
             // Write full width glyph to current cursor cell.
             self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR);
             self.write_at_cursor(c);
@@ -1164,11 +1372,19 @@ impl<T: EventListener> Handler for Term<T> {
         } else {
             self.grid.cursor.input_needs_wrap = true;
         }
+
+        if self.mode.contains(TermMode::GRAPHEME_CLUSTERING) {
+            // Line drawing charsets replace the codepoint that ends up in the cell.
+            let text = String::from(self.grid[origin].c);
+            // The grid never stores more than two cells per cluster.
+            self.pending_cluster = Some(PendingCluster { origin, text, width: width.min(2) });
+        }
     }
 
     #[inline]
     fn decaln(&mut self) {
         trace!("Decalnning");
+        self.pending_cluster = None;
 
         for line in (0..self.screen_lines()).map(Line::from) {
             for column in 0..self.columns() {
@@ -1187,6 +1403,7 @@ impl<T: EventListener> Handler for Term<T> {
         let col = Column(col);
 
         trace!("Going to: line={line}, col={col}");
+        self.pending_cluster = None;
         let (y_offset, max_y) = if self.mode.contains(TermMode::ORIGIN) {
             (self.scroll_region.start, self.scroll_region.end - 1)
         } else {
@@ -1214,6 +1431,7 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn insert_blank(&mut self, count: usize) {
+        self.pending_cluster = None;
         let cursor = &self.grid.cursor;
         let bg = cursor.template.bg;
 
@@ -1261,6 +1479,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn move_forward(&mut self, cols: usize) {
         trace!("Moving forward: {cols}");
+        self.pending_cluster = None;
         let last_column = cmp::min(self.grid.cursor.point.column + cols, self.last_column());
 
         let cursor_line = self.grid.cursor.point.line.0 as usize;
@@ -1273,6 +1492,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn move_backward(&mut self, cols: usize) {
         trace!("Moving backward: {cols}");
+        self.pending_cluster = None;
         let column = self.grid.cursor.point.column.saturating_sub(cols);
 
         let cursor_line = self.grid.cursor.point.line.0 as usize;
@@ -1326,6 +1546,8 @@ impl<T: EventListener> Handler for Term<T> {
 
     /// End of a device control string.
     fn unhook(&mut self) {
+        self.pending_cluster = None;
+
         if let Some(parser) = self.sixel.take() {
             sixel::finalize(self, parser);
         }
@@ -1424,6 +1646,8 @@ impl<T: EventListener> Handler for Term<T> {
     /// Insert tab at cursor position.
     #[inline]
     fn put_tab(&mut self, mut count: u16) {
+        self.pending_cluster = None;
+
         // A tab after the last column is the same as a linebreak.
         if self.grid.cursor.input_needs_wrap {
             self.wrapline();
@@ -1457,6 +1681,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn backspace(&mut self) {
         trace!("Backspace");
+        self.pending_cluster = None;
 
         if self.grid.cursor.point.column > Column(0) {
             let line = self.grid.cursor.point.line.0 as usize;
@@ -1471,6 +1696,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn carriage_return(&mut self) {
         trace!("Carriage return");
+        self.pending_cluster = None;
         let new_col = 0;
         let line = self.grid.cursor.point.line.0 as usize;
         self.damage.damage_line(line, new_col, self.grid.cursor.point.column.0);
@@ -1482,6 +1708,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn linefeed(&mut self) {
         trace!("Linefeed");
+        self.pending_cluster = None;
         let next = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
             self.scroll_up(1);
@@ -1577,6 +1804,7 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn erase_chars(&mut self, count: usize) {
+        self.pending_cluster = None;
         let cursor = &self.grid.cursor;
 
         trace!("Erasing chars: count={}, col={}", count, cursor.point.column);
@@ -1596,6 +1824,7 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn delete_chars(&mut self, count: usize) {
+        self.pending_cluster = None;
         let columns = self.columns();
         let cursor = &self.grid.cursor;
         let bg = cursor.template.bg;
@@ -1626,6 +1855,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn move_backward_tabs(&mut self, count: u16) {
         trace!("Moving backward {count} tabs");
+        self.pending_cluster = None;
 
         let old_col = self.grid.cursor.point.column.0;
         for _ in 0..count {
@@ -1651,6 +1881,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn move_forward_tabs(&mut self, count: u16) {
         trace!("Moving forward {count} tabs");
+        self.pending_cluster = None;
 
         let num_cols = self.columns();
         let old_col = self.grid.cursor.point.column.0;
@@ -1685,6 +1916,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn restore_cursor_position(&mut self) {
         trace!("Restoring cursor position");
+        self.pending_cluster = None;
 
         self.damage_cursor();
         self.grid.cursor = self.grid.saved_cursor.clone();
@@ -1694,6 +1926,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn clear_line(&mut self, mode: ansi::LineClearMode) {
         trace!("Clearing line: {mode:?}");
+        self.pending_cluster = None;
 
         let cursor = &self.grid.cursor;
         let bg = cursor.template.bg;
@@ -1808,6 +2041,7 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn clear_screen(&mut self, mode: ansi::ClearMode) {
+        self.pending_cluster = None;
         trace!("Clearing screen: {mode:?}");
         let bg = self.grid.cursor.template.bg;
 
@@ -1893,6 +2127,8 @@ impl<T: EventListener> Handler for Term<T> {
     /// Reset all important fields in the term struct.
     #[inline]
     fn reset_state(&mut self) {
+        self.pending_cluster = None;
+
         if self.mode.contains(TermMode::ALT_SCREEN) {
             mem::swap(&mut self.grid, &mut self.inactive_grid);
         }
@@ -1920,6 +2156,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn reverse_index(&mut self) {
         trace!("Reversing index");
+        self.pending_cluster = None;
         // If cursor is at the top.
         if self.grid.cursor.point.line == self.scroll_region.start {
             self.scroll_down(1);
@@ -2055,6 +2292,7 @@ impl<T: EventListener> Handler for Term<T> {
                 self.event_proxy.send_event(Event::CursorBlinkingChange);
             },
             NamedPrivateMode::SyncUpdate => (),
+            NamedPrivateMode::GraphemeClustering => self.mode.insert(TermMode::GRAPHEME_CLUSTERING),
         }
     }
 
@@ -2109,6 +2347,10 @@ impl<T: EventListener> Handler for Term<T> {
                 self.event_proxy.send_event(Event::CursorBlinkingChange);
             },
             NamedPrivateMode::SyncUpdate => (),
+            NamedPrivateMode::GraphemeClustering => {
+                self.mode.remove(TermMode::GRAPHEME_CLUSTERING);
+                self.pending_cluster = None;
+            },
         }
     }
 
@@ -2152,6 +2394,9 @@ impl<T: EventListener> Handler for Term<T> {
                     self.mode.contains(TermMode::BRACKETED_PASTE).into()
                 },
                 NamedPrivateMode::SyncUpdate => ModeState::Reset,
+                NamedPrivateMode::GraphemeClustering => {
+                    self.mode.contains(TermMode::GRAPHEME_CLUSTERING).into()
+                },
                 NamedPrivateMode::ColumnMode => ModeState::NotSupported,
             },
             PrivateMode::Unknown(_) => ModeState::NotSupported,
@@ -2593,6 +2838,7 @@ mod tests {
     use super::*;
 
     use std::mem;
+    use std::sync::Mutex;
 
     use crate::event::VoidListener;
     use crate::grid::{Grid, Scroll};
@@ -2839,6 +3085,7 @@ mod tests {
         term.input('a');
 
         assert_eq!(term.grid()[cursor].c, '▒');
+        assert_eq!(term.pending_cluster.as_ref().unwrap().text, "▒");
     }
 
     #[test]
@@ -3382,5 +3629,289 @@ mod tests {
         assert_eq!(version_number("0.1.2-dev"), 1_02);
         assert_eq!(version_number("1.2.3-dev"), 1_02_03);
         assert_eq!(version_number("999.99.99"), 9_99_99_99);
+    }
+
+    /// Listener collecting the responses which are written back to the PTY.
+    #[derive(Clone, Default)]
+    struct ResponseCapture(Arc<Mutex<Vec<String>>>);
+
+    impl ResponseCapture {
+        fn take(&self) -> Vec<String> {
+            mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+
+    impl EventListener for ResponseCapture {
+        fn send_event(&self, event: Event) {
+            if let Event::PtyWrite(text) = event {
+                self.0.lock().unwrap().push(text);
+            }
+        }
+    }
+
+    /// Create a terminal recording PTY responses of the given size.
+    fn capturing_term(
+        columns: usize,
+        screen_lines: usize,
+    ) -> (Term<ResponseCapture>, ResponseCapture) {
+        let listener = ResponseCapture::default();
+        let size = TermSize::new(columns, screen_lines);
+        (Term::new(Config::default(), &size, listener.clone()), listener)
+    }
+
+    #[test]
+    fn grapheme_clustering_mode() {
+        let (mut term, listener) = capturing_term(4, 2);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+
+        // Grapheme clustering is enabled by default.
+        assert!(term.mode().contains(TermMode::GRAPHEME_CLUSTERING));
+        parser.advance(&mut term, b"\x1b[?2027$p");
+        assert_eq!(listener.take(), ["\x1b[?2027;1$y"]);
+
+        // Disabling the mode drops the cluster being assembled.
+        term.input('a');
+        assert!(term.pending_cluster.is_some());
+        parser.advance(&mut term, b"\x1b[?2027l");
+        assert!(!term.mode().contains(TermMode::GRAPHEME_CLUSTERING));
+        assert!(term.pending_cluster.is_none());
+
+        parser.advance(&mut term, b"\x1b[?2027$p");
+        assert_eq!(listener.take(), ["\x1b[?2027;2$y"]);
+
+        // The mode can be enabled again.
+        parser.advance(&mut term, b"\x1b[?2027h");
+        assert!(term.mode().contains(TermMode::GRAPHEME_CLUSTERING));
+        parser.advance(&mut term, b"\x1b[?2027$p");
+        assert_eq!(listener.take(), ["\x1b[?2027;1$y"]);
+
+        // Resetting the terminal restores the default.
+        parser.advance(&mut term, b"\x1b[?2027l");
+        term.reset_state();
+        assert!(term.mode().contains(TermMode::GRAPHEME_CLUSTERING));
+    }
+
+    #[test]
+    fn grapheme_cluster_keeps_base_cell() {
+        let size = TermSize::new(4, 2);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+
+        // Combining marks stay attached to the cell holding their base character.
+        term.input('a');
+        term.input('\u{0301}');
+        assert_eq!(term.grid[Line(0)][Column(0)].zerowidth(), Some(&['\u{0301}'][..]));
+        assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(1)));
+        assert_eq!(term.pending_cluster.as_ref().unwrap().origin, Point::new(Line(0), Column(0)));
+
+        // A character starting a new cluster replaces the pending cluster.
+        term.input('b');
+        assert_eq!(term.grid[Line(0)][Column(0)].zerowidth(), Some(&['\u{0301}'][..]));
+        assert_eq!(term.pending_cluster.as_ref().unwrap().origin, Point::new(Line(0), Column(1)));
+        assert_eq!(term.pending_cluster.as_ref().unwrap().text, "b");
+        assert_eq!(term.pending_cluster.as_ref().unwrap().width, 1);
+    }
+
+    #[test]
+    fn grapheme_cluster_promotion() {
+        // Clusters which gain a second cell through a trailing codepoint.
+        let clusters = [("❤", "\u{FE0F}"), ("🇨", "🇦"), ("ｶ", "\u{FF9E}")];
+
+        for (base, mark) in clusters {
+            let size = TermSize::new(4, 2);
+            let mut term = Term::new(Config::default(), &size, VoidListener);
+
+            term.input(base.chars().next().unwrap());
+            assert!(!term.grid[Line(0)][Column(0)].flags.contains(Flags::WIDE_CHAR));
+            assert_eq!(term.pending_cluster.as_ref().unwrap().width, 1);
+            assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(1)));
+
+            term.input(mark.chars().next().unwrap());
+
+            let cell = &term.grid[Line(0)][Column(0)];
+            assert!(cell.flags.contains(Flags::WIDE_CHAR), "{base}{mark} was not promoted");
+            assert_eq!(cell.zerowidth(), Some(&[mark.chars().next().unwrap()][..]));
+            assert!(term.grid[Line(0)][Column(1)].flags.contains(Flags::WIDE_CHAR_SPACER));
+            assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(2)));
+            assert!(!term.grid.cursor.input_needs_wrap);
+            assert_eq!(term.pending_cluster.as_ref().unwrap().width, 2);
+        }
+    }
+
+    #[test]
+    fn grapheme_cluster_promotion_wraps_at_last_column() {
+        let size = TermSize::new(3, 2);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+
+        for c in ['a', 'b', '❤'] {
+            term.input(c);
+        }
+        assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(2)));
+        assert!(term.grid.cursor.input_needs_wrap);
+        term.reset_damage();
+
+        // The whole cluster moves over to the next line instead of splitting up.
+        term.input('\u{FE0F}');
+
+        let trailing = &term.grid[Line(0)][Column(2)];
+        assert_eq!(trailing.c, ' ');
+        assert!(trailing.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER));
+        assert!(trailing.flags.contains(Flags::WRAPLINE));
+
+        let cell = &term.grid[Line(1)][Column(0)];
+        assert_eq!(cell.c, '❤');
+        assert!(cell.flags.contains(Flags::WIDE_CHAR));
+        assert!(!cell.flags.contains(Flags::WRAPLINE));
+        assert_eq!(cell.zerowidth(), Some(&['\u{FE0F}'][..]));
+        assert!(term.grid[Line(1)][Column(1)].flags.contains(Flags::WIDE_CHAR_SPACER));
+
+        assert_eq!(term.grid.cursor.point, Point::new(Line(1), Column(2)));
+        assert!(!term.grid.cursor.input_needs_wrap);
+        assert_eq!(term.pending_cluster.as_ref().unwrap().origin, Point::new(Line(1), Column(0)));
+        assert_eq!(term.pending_cluster.as_ref().unwrap().width, 2);
+
+        // Only the two cells the cluster now occupies on the wrapped row are damaged, plus the
+        // cell the `wrapline` moved away from on the previous row.
+        assert_eq!(term.damage.lines, [
+            LineDamageBounds { line: 0, left: 2, right: 2 },
+            LineDamageBounds { line: 1, left: 0, right: 1 },
+        ]);
+    }
+
+    #[test]
+    fn grapheme_cluster_promotion_insert_wrap() {
+        let size = TermSize::new(3, 2);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        term.set_mode(NamedMode::Insert.into());
+
+        // Fill both lines, leaving the cursor on the last column of the first one.
+        for c in ['p', 'q'] {
+            term.input(c);
+        }
+        term.goto(1, 0);
+        for c in ['x', 'y'] {
+            term.input(c);
+        }
+        term.goto(0, 2);
+        term.input('❤');
+        assert!(term.grid.cursor.input_needs_wrap);
+
+        // The wrapped cluster takes the two leading columns and pushes the line right.
+        term.input('\u{FE0F}');
+
+        let cell = &term.grid[Line(1)][Column(0)];
+        assert_eq!(cell.c, '❤');
+        assert!(cell.flags.contains(Flags::WIDE_CHAR));
+        assert_eq!(cell.zerowidth(), Some(&['\u{FE0F}'][..]));
+        assert!(term.grid[Line(1)][Column(1)].flags.contains(Flags::WIDE_CHAR_SPACER));
+        assert_eq!(term.grid[Line(1)][Column(2)].c, 'x');
+        assert_eq!(term.grid.cursor.point, Point::new(Line(1), Column(2)));
+    }
+
+    #[test]
+    fn standalone_sound_mark_occupies_cell() {
+        let size = TermSize::new(4, 2);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+
+        // Halfwidth katakana sound marks occupy a cell of their own.
+        term.input('\u{FF9E}');
+        assert_eq!(term.grid[Line(0)][Column(0)].c, '\u{FF9E}');
+        assert_eq!(term.grid[Line(0)][Column(0)].zerowidth(), None);
+        assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(1)));
+        assert_eq!(term.pending_cluster.as_ref().unwrap().width, 1);
+
+        // Following marks attach to the sound mark like to any other base character.
+        term.input('\u{0301}');
+        assert_eq!(term.grid[Line(0)][Column(0)].zerowidth(), Some(&['\u{0301}'][..]));
+        assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(1)));
+    }
+
+    #[test]
+    fn grapheme_cluster_promotion_without_line_wrap() {
+        let size = TermSize::new(3, 2);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        term.unset_private_mode(NamedPrivateMode::LineWrap.into());
+
+        for c in ['a', 'b', '❤'] {
+            term.input(c);
+        }
+        term.input('\u{FE0F}');
+
+        // The promoted cluster cannot be displayed and stays in a single cell.
+        let cell = &term.grid[Line(0)][Column(2)];
+        assert_eq!(cell.c, '❤');
+        assert!(!cell.flags.contains(Flags::WIDE_CHAR));
+        assert!(!cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER));
+        assert_eq!(term.pending_cluster.as_ref().unwrap().width, 1);
+        assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(2)));
+    }
+
+    #[test]
+    fn grapheme_cluster_demotion() {
+        let size = TermSize::new(4, 2);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+
+        term.input('👍');
+        assert!(term.grid[Line(0)][Column(0)].flags.contains(Flags::WIDE_CHAR));
+        assert!(term.grid[Line(0)][Column(1)].flags.contains(Flags::WIDE_CHAR_SPACER));
+        assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(2)));
+
+        // A text presentation selector shrinks the cluster back to a single cell.
+        term.input('\u{FE0E}');
+        assert!(!term.grid[Line(0)][Column(0)].flags.contains(Flags::WIDE_CHAR));
+        assert_eq!(term.grid[Line(0)][Column(1)], Cell::default());
+        assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(1)));
+        assert!(!term.grid.cursor.input_needs_wrap);
+        assert_eq!(term.pending_cluster.as_ref().unwrap().width, 1);
+
+        // The next character is written right behind the demoted cluster.
+        term.input('x');
+        assert_eq!(term.grid[Line(0)][Column(1)].c, 'x');
+        assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(2)));
+    }
+
+    #[test]
+    fn grapheme_cluster_joiners_stay_wide() {
+        let size = TermSize::new(4, 2);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+
+        let family = "👨\u{200D}👩\u{200D}👧\u{200D}👦";
+        for c in family.chars() {
+            term.input(c);
+        }
+
+        let cell = &term.grid[Line(0)][Column(0)];
+        assert_eq!(cell.c, '👨');
+        assert!(cell.flags.contains(Flags::WIDE_CHAR));
+        assert_eq!(cell.zerowidth(), Some(&family.chars().skip(1).collect::<Vec<_>>()[..]));
+        assert!(term.grid[Line(0)][Column(1)].flags.contains(Flags::WIDE_CHAR_SPACER));
+        assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(2)));
+        assert_eq!(term.pending_cluster.as_ref().unwrap().text, family);
+        assert_eq!(term.pending_cluster.as_ref().unwrap().width, 2);
+    }
+
+    #[test]
+    fn grapheme_cluster_invalidation() {
+        let size = TermSize::new(4, 2);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+
+        type Invalidation = fn(&mut Term<VoidListener>);
+        let invalidations: [(&str, Invalidation); 8] = [
+            ("goto", |term| term.goto(1, 1)),
+            ("goto_col", |term| term.goto_col(0)),
+            ("backspace", |term| term.backspace()),
+            ("carriage_return", |term| term.carriage_return()),
+            ("linefeed", |term| term.linefeed()),
+            ("move_backward", |term| term.move_backward(1)),
+            ("erase_chars", |term| term.erase_chars(1)),
+            ("delete_chars", |term| term.delete_chars(1)),
+        ];
+
+        for (name, invalidation) in invalidations {
+            term.input('a');
+            assert!(term.pending_cluster.is_some(), "{name}: cluster was not assembled");
+
+            invalidation(&mut term);
+            assert!(term.pending_cluster.is_none(), "{name}: cluster survived");
+        }
     }
 }
