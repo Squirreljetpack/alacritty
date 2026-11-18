@@ -2,7 +2,7 @@ use cba::bo::{load_type, load_type_or_default};
 use commandspace_config::LOG_TARGET_CONFIG;
 use commandspace_config::global_bindings::{GlobalAction, GlobalBindings, GlobalWindowAction};
 use commandspace_config::paths::cb_config_path;
-use mm_clipboard_config::ServerConfig;
+use mm_clipboard_config::{ServerConfig, SyncConfig};
 
 use crate::cli::Options;
 
@@ -13,7 +13,7 @@ use crate::config::types::Program;
 use crate::paths::{alacritty_config_path, config_path};
 
 /// Load the configuration file.
-pub fn load(options: &mut Options) -> (AlacrittyConfig, Config, ServerConfig) {
+pub fn load(options: &mut Options) -> (AlacrittyConfig, Config, ServerConfig, SyncConfig) {
     let specific_cfg: AlacrittyConfigSpecific =
         load_type_or_default(alacritty_config_path(), Some(LOG_TARGET_CONFIG), |s| {
             toml::from_str(s)
@@ -21,8 +21,17 @@ pub fn load(options: &mut Options) -> (AlacrittyConfig, Config, ServerConfig) {
     let cfg: Config =
         load_type_or_default(config_path(), Some(LOG_TARGET_CONFIG), |s| toml::from_str(s));
 
-    let cb_cfg: mm_clipboard_config::Config =
-        load_type_or_default(cb_config_path(), Some(LOG_TARGET_CONFIG), |s| toml::from_str(s));
+    let cb_cfg: mm_clipboard_config::Config = if cb_config_path().exists() {
+        load_type_or_default(cb_config_path(), Some(LOG_TARGET_CONFIG), |s| toml::from_str(s))
+    } else {
+        match cfg.init_cb_config() {
+            Ok(cb_cfg) => cb_cfg,
+            Err(err) => {
+                log::warn!(target: LOG_TARGET_CONFIG, "Failed to initialize clipboard config: {err}");
+                cfg.default_cb_config()
+            }
+        }
+    };
 
     // cfg.alacritty remains in the main cfg
     let mut alacritty_cfg = specific_into_alacritty_config(specific_cfg, cfg.alacritty.clone());
@@ -30,7 +39,7 @@ pub fn load(options: &mut Options) -> (AlacrittyConfig, Config, ServerConfig) {
     // Override config with CLI options.
     options.override_config(&mut alacritty_cfg);
 
-    (alacritty_cfg, cfg, cb_cfg.server)
+    (alacritty_cfg, cfg, cb_cfg.server, cb_cfg.sync)
 }
 
 pub fn try_load_ui_config(

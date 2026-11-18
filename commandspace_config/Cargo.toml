@@ -34,6 +34,6 @@
     strum_macros            = "0.28.0"
     strum                   = { version = "0.28.0", features = [ "strum_macros" ] }
 
-[dependencies.mm-clipboard-server]
-    path    = "../../mm_clipboard/server"
+[dependencies.mm-clipboard-config]
+    path    = "../../mm_clipboard/config"
     version = "0"

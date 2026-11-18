@@ -175,6 +175,25 @@ impl Config {
     pub fn marker_dir(&self) -> PathBuf {
         self.data_dir.join("markers")
     }
+
+    /// Build a default clipboard configuration wired to this config's paths.
+    pub fn default_cb_config(&self) -> mm_clipboard_config::Config {
+        let mut config = mm_clipboard_config::Config::default();
+        config.client.db_path = self.clipboard_db();
+        config.server.marker_dir = Some(self.marker_dir());
+        config
+    }
+
+    /// Initialize `cb.toml` with [`Self::default_cb_config`].
+    pub fn init_cb_config(&self) -> Result<mm_clipboard_config::Config, String> {
+        let path = crate::paths::cb_config_path();
+        let config = self.default_cb_config();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        cba::bo::dump_type_atomic(&path, &config, toml::to_string).map_err(|err| err.0)?;
+        Ok(config)
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]

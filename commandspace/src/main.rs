@@ -156,7 +156,7 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     info!("Running on Wayland");
 
     // Load configuration file.
-    let (config, general_cfg, mut cb_cfg) = cli::config::load(&mut options);
+    let (config, general_cfg, mut cb_cfg, cb_sync_cfg) = cli::config::load(&mut options);
     let lost_focus_ignore_duration = general_cfg.misc.lost_focus_ignore_duration;
 
     // Create the data directory up front so the files written into it later (the clipboard database
@@ -170,13 +170,17 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
         warn!("Failed to create marker directory {}: {err}", marker_dir.display());
     }
     cb_cfg.marker_dir = Some(marker_dir);
-    cb_cfg.ipc = None;
 
     let general_cfg = std::sync::Arc::new(general_cfg);
 
     // Start clipboard logger.
     let cb_path = general_cfg.clipboard_db();
-    std::thread::spawn(move || mm_clipboard_server::run_logger_sync(cb_path, cb_cfg));
+    let cb_full_cfg = mm_clipboard_config::Config {
+        server: cb_cfg,
+        client: Default::default(),
+        sync: cb_sync_cfg,
+    };
+    std::thread::spawn(move || mm_clipboard_server::run_logger_sync(cb_path, cb_full_cfg));
 
     // Force the window toggle onto its dedicated key, replacing any binding the user put there.
     let mut global_bindings = general_cfg.bindings.clone();
