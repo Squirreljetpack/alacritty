@@ -626,6 +626,22 @@ dependencies = [
 [[package]]
 name = "clipboard-watcher"
 version = "0.2.1"
+dependencies = [
+ "clipboard-win",
+ "futures",
+ "image",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "percent-encoding",
+ "thiserror 2.0.21",
+ "x11rb",
+]
+
+[[package]]
+name = "clipboard-watcher"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "525d5df7bef8330fa651b6422ddd2220a9c8b42045078f532989442c384f060e"
 dependencies = [
@@ -753,6 +769,7 @@ dependencies = [
  "bitflags 2.13.2",
  "cli_boilerplate_automation",
  "crossfont",
+ "gethostname",
  "jiff",
  "keyboard-types 0.7.0",
  "log",
@@ -2662,7 +2679,7 @@ dependencies = [
  "async-stream",
  "clap",
  "cli_boilerplate_automation",
- "clipboard-watcher",
+ "clipboard-watcher 0.2.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "env_logger",
  "futures",
  "hex",
@@ -2686,7 +2703,7 @@ dependencies = [
  "arboard",
  "clap",
  "cli_boilerplate_automation",
- "clipboard-watcher",
+ "clipboard-watcher 0.2.1",
  "env_logger",
  "futures",
  "image",

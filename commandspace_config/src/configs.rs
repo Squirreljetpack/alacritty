@@ -181,6 +181,7 @@ impl Config {
         let mut config = mm_clipboard_config::Config::default();
         config.client.db_path = self.clipboard_db();
         config.server.marker_dir = Some(self.marker_dir());
+        config.sync.device_name = gethostname::gethostname().to_string_lossy().into_owned();
         config
     }
 

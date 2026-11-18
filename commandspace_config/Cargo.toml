@@ -17,6 +17,7 @@
     keyboard-types.workspace = true
 
     log            = { version = "0.4", features = [ "std", "serde" ] }
+    gethostname    = "1.1.0"
     serde          = { version = "1", features = [ "derive" ] }
     toml.workspace = true
     jiff           = "0.2"
