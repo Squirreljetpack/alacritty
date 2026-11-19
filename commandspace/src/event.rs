@@ -552,6 +552,18 @@ impl ApplicationHandler for Processor {
                     }
                 },
 
+                // Close the window while keeping the application running, so the tray icon and
+                // global bindings stay available.
+                (EventType::CloseWindow, window_id) => {
+                    let ids: Vec<WindowId> = match window_id {
+                        Some(id) => vec![*id],
+                        None => self.windows.keys().copied().collect(),
+                    };
+                    for id in ids {
+                        self.remove_window(&id);
+                    }
+                },
+
                 (EventType::Quit, _) => {
                     event_loop.exit();
                 },
@@ -751,6 +763,7 @@ pub enum EventType {
     Message(Message),
     Scroll(Scroll),
     CreateWindow,
+    CloseWindow,
     Global(GlobalWindowAction),
     BlinkCursor,
     BlinkCursorTimeout,
@@ -2149,6 +2162,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 EventType::Message(_)
                 | EventType::ConfigReload
                 | EventType::CreateWindow
+                | EventType::CloseWindow
                 | EventType::Global(_)
                 | EventType::Frame
                 | EventType::Quit

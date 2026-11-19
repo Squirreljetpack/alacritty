@@ -710,8 +710,8 @@ impl WindowContext {
                                         {
                                             if self.close_tab_at(tab_rect.tab_index) {
                                                 self.proxy.send_event(Event::new(
-                                                    crate::event::EventType::Quit,
-                                                    None,
+                                                    EventType::CloseWindow,
+                                                    self.id(),
                                                 ));
                                             }
                                             return;
@@ -721,8 +721,8 @@ impl WindowContext {
                                         } else if mouse_button == MouseButton::Middle {
                                             if self.close_tab_at(tab_rect.tab_index) {
                                                 self.proxy.send_event(Event::new(
-                                                    crate::event::EventType::Quit,
-                                                    None,
+                                                    EventType::CloseWindow,
+                                                    self.id(),
                                                 ));
                                             }
                                             return;
@@ -829,12 +829,12 @@ impl WindowContext {
                 },
                 TabOp::Close => {
                     if self.close_active_tab() {
-                        self.proxy.send_event(Event::new(crate::event::EventType::Quit, None));
+                        self.proxy.send_event(Event::new(EventType::CloseWindow, self.id()));
                     }
                 },
                 TabOp::CloseAt(idx) => {
                     if self.close_tab_at(idx) {
-                        self.proxy.send_event(Event::new(crate::event::EventType::Quit, None));
+                        self.proxy.send_event(Event::new(EventType::CloseWindow, self.id()));
                     }
                 },
                 TabOp::Select(idx) => self.select_tab(idx),
