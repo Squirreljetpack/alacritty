@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use crate::{
     config::global_bindings::GlobalWindowAction,
     event::{Event, EventLoopProxy},
@@ -70,7 +68,7 @@ pub fn set_handler(event_proxy: EventLoopProxy, ids: MenuIds) {
                 None,
             ));
         } else if event.id == settings {
-            let mut cmd = Command::new(settings_command());
+            let mut cmd = settings_command();
             cmd._spawn();
             // let _ =
             //     event_proxy.send_event(Event::new(crate::event::EventType::ShowWindow(None), None));

@@ -29,6 +29,7 @@ use alacritty_terminal::term::search::Match;
 use alacritty_terminal::term::{ClipboardType, Term, TermMode};
 use alacritty_terminal::vi_mode::ViMotion;
 use alacritty_terminal::vte::ansi::{ClearMode, Handler};
+use cba::broc::CommandExt;
 
 use crate::clipboard::Clipboard;
 use crate::config::action::WindowAction;
@@ -404,8 +405,7 @@ impl<T: EventListener> Execute<T> for Action {
                 WindowAction::Minimize => ctx.window().set_minimized(true),
                 WindowAction::ToggleMaximized => ctx.window().toggle_maximized(),
                 WindowAction::Settings => {
-                    let settings = settings_command();
-                    ctx.spawn_daemon(&settings, &[] as &[&str]);
+                    settings_command().spawn_detached();
                 },
             },
             _ => (),

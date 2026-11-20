@@ -25,11 +25,16 @@ pub fn themes_dir() -> PathBuf {
     config_dir().join("themes")
 }
 
-pub fn settings_command() -> PathBuf {
+/// The settings app, launched knowing the `fzs` path this process resolved.
+pub fn settings_command() -> std::process::Command {
     #[cfg(debug_assertions)]
-    return __home().join("gh/_fzs/commandspace-settings/src-tauri/target/debug/app");
+    let exe = __home().join("gh/_fzs/commandspace-settings/src-tauri/target/debug/app");
     #[cfg(not(debug_assertions))]
-    return __home().join("gh/_fzs/commandspace-settings/src-tauri/target/release/app");
+    let exe = __home().join("gh/_fzs/commandspace-settings/src-tauri/target/release/app");
+
+    let mut command = std::process::Command::new(exe);
+    command.env(FZS_PATH_ENV, fzs_path());
+    command
 }
 
 pub fn current_exe() -> std::ffi::OsString {
@@ -73,15 +78,26 @@ expr_as_path_fn!(alacritty_config_path, config_dir().join("alacritty.dev.toml"))
 #[cfg(not(debug_assertions))]
 expr_as_path_fn!(alacritty_config_path, config_dir().join("alacritty.toml"));
 
+/// Set for child processes, which cannot rediscover the binary their parent runs: a child's own
+/// executable is not inside CommandSpace.app, and a process started outside a shell only sees
+/// launchd's PATH.
+pub const FZS_PATH_ENV: &str = "COMMANDSPACE_FZS_PATH";
+
+/// The `fzs` path handed down by the parent process.
+pub fn env_fzs_path() -> Option<PathBuf> {
+    std::env::var_os(FZS_PATH_ENV).map(PathBuf::from).filter(|path| path.is_file())
+}
+
 /// The default program bundled into the app, resolved relative to the running executable.
-pub fn bundled_fzs_path() -> Option<PathBuf> {
+fn bundled_fzs_path() -> Option<PathBuf> {
     // CommandSpace.app/Contents/MacOS/commandspace -> CommandSpace.app/Contents/Resources/bin/fzs
     let exe = std::env::current_exe().ok()?;
     let fzs = exe.parent()?.parent()?.join("Resources").join("bin").join("fzs");
     fzs.is_file().then_some(fzs)
 }
 
-pub fn maybe_fzs_path() -> Option<PathBuf> {
+// the native fzs running on this machine
+fn maybe_fzs_path() -> Option<PathBuf> {
     // return a cached (static) result
     // in app, the path should be fixed.
     // non_app usage is not a priority so we just use which.
@@ -89,7 +105,10 @@ pub fn maybe_fzs_path() -> Option<PathBuf> {
         .or_else(|| which::which("fzs").map_err(|e| eprintln!("{e}")).ok())
 }
 
+// the cached fzs this program uses (with env override)
 expr_as_path_fn!(
     fzs_path,
-    maybe_fzs_path().unwrap_or(PathBuf::from("/home/archr/local/paths/hacks/fzs"))
+    env_fzs_path()
+        .or_else(maybe_fzs_path)
+        .unwrap_or(PathBuf::from("/home/archr/local/paths/hacks/fzs"))
 );
