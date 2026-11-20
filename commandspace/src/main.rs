@@ -22,6 +22,8 @@ use log::{info, warn};
 #[cfg(windows)]
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use winit::event_loop::EventLoop;
+#[cfg(target_os = "macos")]
+use winit::platform::macos::EventLoopBuilderExtMacOS;
 #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 
@@ -126,7 +128,12 @@ impl Drop for TemporaryFiles {
 /// Creates a window, the terminal state, PTY, I/O event loop, input processor,
 /// config change monitor, and runs the main display loop.
 fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
-    // Setup winit event loop.
+    // Setup winit event loop. macOS applications get a default menu bar from winit, whose
+    // `Cmd+Q` terminates the process and takes the tray icon and global bindings with it, so the
+    // menu bar is left empty and quitting goes through the tray menu.
+    #[cfg(target_os = "macos")]
+    let window_event_loop = EventLoop::builder().with_default_menu(false).build()?;
+    #[cfg(not(target_os = "macos"))]
     let window_event_loop = EventLoop::new()?;
     let (tx, rx) = std::sync::mpsc::channel();
     let proxy = EventLoopProxy::new(tx, window_event_loop.create_proxy());
