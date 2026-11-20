@@ -20,7 +20,7 @@
     gethostname    = "1.1.0"
     serde          = { version = "1", features = [ "derive" ] }
     toml.workspace = true
-    jiff           = "0.2"
+    jiff           = "1.0.1"
 
     matchmaker-partial        = { version = "0.1.4", path = "../../matchmaker/matchmaker-partial" }
     matchmaker-partial-macros = { version = "0.1.4", path = "../../matchmaker/matchmaker-partial-macros" }

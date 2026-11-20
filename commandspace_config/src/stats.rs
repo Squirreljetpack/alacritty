@@ -9,7 +9,7 @@ use std::path::Path;
 use cba::bait::ResultExt;
 use cba::bo::dump_type_atomic;
 use jiff::civil::Date;
-use jiff::{Span, Zoned};
+use jiff::{Span, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 
 /// How the day keys are formatted, both for writing and for parsing them back.
@@ -38,7 +38,7 @@ impl Stats {
 
     /// Record that a terminal window has been opened.
     pub fn record_window(&mut self) {
-        let today = Zoned::now().date();
+        let today = ZonedDateTime::now().date();
 
         self.total = self.total.saturating_add(1);
 
