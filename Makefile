@@ -11,6 +11,10 @@ APP_BINARY = $(RELEASE_DIR)/$(TARGET)
 APP_BINARY_DIR = $(APP_DIR)/$(APP_NAME)/Contents/MacOS
 APP_EXTRAS_DIR = $(APP_DIR)/$(APP_NAME)/Contents/Resources
 APP_COMMANDSHELL_DIR = $(APP_EXTRAS_DIR)/bin
+APP_HELPERS_DIR = $(APP_DIR)/$(APP_NAME)/Contents/Helpers
+
+SETTINGS_DIR = $(HOME)/gh/_fzs/commandspace-settings
+SETTINGS_APP_NAME = Commandspace Settings.app
 
 DMG_NAME = CommandSpace.dmg
 DMG_DIR = $(RELEASE_DIR)/osx
@@ -47,6 +51,11 @@ $(APP_NAME)-%: $(TARGET)-%
 	@commandshell_path="$$(./scripts/commandshell-path.sh)"; \
 		if [ -z "$$commandshell_path" ]; then echo "error: failed to resolve the commandshell binary" >&2; exit 1; fi; \
 		cp -fp "$$commandshell_path" "$(APP_COMMANDSHELL_DIR)/commandshell"
+	@test -d "$(SETTINGS_DIR)" || { echo "error: settings app not found at $(SETTINGS_DIR)" >&2; exit 1; }
+	@test -d "$(SETTINGS_DIR)/node_modules" || npm --prefix "$(SETTINGS_DIR)" install
+	@cd "$(SETTINGS_DIR)" && cargo tauri build --bundles app
+	@mkdir -p $(APP_HELPERS_DIR)
+	@cp -fRp "$(SETTINGS_DIR)/src-tauri/target/release/bundle/macos/$(SETTINGS_APP_NAME)" "$(APP_HELPERS_DIR)/"
 	@touch -r "$(APP_BINARY)" "$(APP_DIR)/$(APP_NAME)"
 	@codesign --remove-signature "$(APP_DIR)/$(APP_NAME)"
 	@codesign --force --deep --sign - --entitlements "$(ASSETS_DIR)/osx/CommandSpace.entitlements" "$(APP_DIR)/$(APP_NAME)"

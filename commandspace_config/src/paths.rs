@@ -27,14 +27,57 @@ pub fn themes_dir() -> PathBuf {
 
 /// The settings app, launched knowing the `commandshell` path this process resolved.
 pub fn settings_command() -> std::process::Command {
-    #[cfg(debug_assertions)]
-    let exe = __home().join("gh/_fzs/commandspace-settings/src-tauri/target/debug/app");
-    #[cfg(not(debug_assertions))]
-    let exe = __home().join("gh/_fzs/commandspace-settings/src-tauri/target/release/app");
-
-    let mut command = std::process::Command::new(exe);
+    let mut command = std::process::Command::new(settings_app_path());
     command.env(COMMANDSHELL_PATH_ENV, commandshell_path());
     command
+}
+
+// CommandSpace.app/Contents/MacOS/commandspace -> Contents/Helpers/Commandspace Settings.app
+#[cfg(target_os = "macos")]
+fn bundled_settings_app_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let settings = exe
+        .parent()?
+        .parent()?
+        .join("Helpers")
+        .join("Commandspace Settings.app")
+        .join("Contents")
+        .join("MacOS")
+        .join("app");
+    settings.is_file().then_some(settings)
+}
+
+// the settings app shipped inside the bundle, or the one a checkout builds for unbundled runs
+fn settings_app_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(settings) = bundled_settings_app_path() {
+        return settings;
+    }
+
+    let tauri_target = __home().join("gh/_fzs/commandspace-settings/src-tauri/target");
+
+    #[cfg(debug_assertions)]
+    {
+        let debug = tauri_target.join("debug/app");
+        if debug.is_file() {
+            return debug;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let macos_bundle = tauri_target
+            .join("release/bundle/macos")
+            .join("Commandspace Settings.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("app");
+        if macos_bundle.is_file() {
+            return macos_bundle;
+        }
+    }
+
+    tauri_target.join("release/app")
 }
 
 pub fn current_exe() -> std::ffi::OsString {

@@ -2,44 +2,13 @@
 #
 # Build the settings app and CommandSpace, then launch it.
 #
-# The settings app lives at the fixed path the terminal launches it from (see
-# `settings_command()` in commandspace_config/src/paths.rs).
+# `make app` builds the settings app from its checkout and nests it inside the bundle, so the
+# terminal finds it relative to its own executable.
 
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
-
-settings_dir="$HOME/gh/_fzs/commandspace-settings"
-settings_manifest="$settings_dir/src-tauri/Cargo.toml"
-
-if [[ ! -f "$settings_manifest" ]]; then
-	echo "error: settings app not found at $settings_dir" >&2
-	echo "hint: it must live where settings_command() looks for it" >&2
-	exit 1
-fi
-
-echo "==> Building settings app ($settings_dir)"
-if [[ ! -d "$settings_dir/node_modules" ]]; then
-	npm --prefix "$settings_dir" install
-fi
-
-# The app embeds dist/ and cargo reruns the app build when dist/ mtimes change, so
-# rebuild the frontend only when an input is newer than the generated index.html.
-if [[ ! -f "$settings_dir/dist/index.html" ]] ||
-	[[ -n "$(find \
-		"$settings_dir/src" \
-		"$settings_dir/public" \
-		"$settings_dir/index.html" \
-		"$settings_dir/package.json" \
-		"$settings_dir/vite.config.js" \
-		-newer "$settings_dir/dist/index.html" -print -quit 2>/dev/null)" ]]; then
-	npm --prefix "$settings_dir" run build
-else
-	echo "==> Frontend unchanged, skipping npm run build"
-fi
-
-cargo build --release --manifest-path "$settings_manifest"
 
 export COMMANDSPACE_RESEED_THEMES=true
 
@@ -54,6 +23,37 @@ Darwin)
 	open "$app_bundle"
 	;;
 Linux)
+	settings_dir="$HOME/gh/_fzs/commandspace-settings"
+	settings_manifest="$settings_dir/src-tauri/Cargo.toml"
+
+	if [[ ! -f "$settings_manifest" ]]; then
+		echo "error: settings app not found at $settings_dir" >&2
+		echo "hint: it must live where settings_command() looks for it" >&2
+		exit 1
+	fi
+
+	echo "==> Building settings app ($settings_dir)"
+	if [[ ! -d "$settings_dir/node_modules" ]]; then
+		npm --prefix "$settings_dir" install
+	fi
+
+	# The app embeds dist/ and cargo reruns the app build when dist/ mtimes change, so
+	# rebuild the frontend only when an input is newer than the generated index.html.
+	if [[ ! -f "$settings_dir/dist/index.html" ]] ||
+		[[ -n "$(find \
+			"$settings_dir/src" \
+			"$settings_dir/public" \
+			"$settings_dir/index.html" \
+			"$settings_dir/package.json" \
+			"$settings_dir/vite.config.js" \
+			-newer "$settings_dir/dist/index.html" -print -quit 2>/dev/null)" ]]; then
+		npm --prefix "$settings_dir" run build
+	else
+		echo "==> Frontend unchanged, skipping npm run build"
+	fi
+
+	cargo build --release --manifest-path "$settings_manifest"
+
 	binary="$repo_root/target/release/commandspace"
 
 	echo "==> Building $binary"
