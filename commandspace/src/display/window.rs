@@ -23,8 +23,11 @@ use winit::window::{
 };
 #[cfg(target_os = "macos")]
 use {
-    objc2::MainThreadMarker,
-    objc2_app_kit::{NSApplication, NSColorSpace, NSView},
+    objc2::{MainThreadMarker, rc::Retained},
+    objc2_app_kit::{
+        NSApplication, NSColorSpace, NSFloatingWindowLevel, NSStatusWindowLevel, NSView, NSWindow,
+        NSWindowOrderingMode,
+    },
     winit::platform::macos::{OptionAsAlt, WindowAttributesMacOS, WindowExtMacOS},
 };
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -212,16 +215,10 @@ impl Window {
         match window_handle {
             // --- macOS (AppKit) ---
             #[cfg(target_os = "macos")]
-            RawWindowHandle::AppKit(handle) => {
-                use objc2::rc::Retained;
-                use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+            RawWindowHandle::AppKit(_) => {
+                use objc2_app_kit::NSWindowCollectionBehavior;
 
-                //
-                let view = unsafe {
-                    assert!(MainThreadMarker::new().is_some());
-                    handle.ns_view.cast::<NSView>().as_ref()
-                };
-                let ns_window: Retained<NSWindow> = view.window().expect("NSView has no window");
+                let ns_window = appkit_window(window).expect("NSView has no window");
 
                 let behavior = NSWindowCollectionBehavior::CanJoinAllSpaces
                     | NSWindowCollectionBehavior::Stationary
@@ -232,7 +229,7 @@ impl Window {
                 // Disable AppKit window shadow on transparent/rounded window to avoid
                 // the rectangular outline that misaligns with custom shader corners.
                 ns_window.setHasShadow(false);
-                ns_window.setLevel(objc2_app_kit::NSStatusWindowLevel);
+                ns_window.setLevel(NSStatusWindowLevel);
                 // CommandSpace orders the window out itself, so keep it out of the app's
                 // hide set: app-level hide/unhide then carries activation only, and an
                 // unhide cannot put the window back on screen behind our back.
@@ -428,16 +425,9 @@ impl Window {
         if visibility {
             #[cfg(target_os = "macos")]
             {
-                use objc2_app_kit::NSView;
-                if let Ok(handle) = self.window.window_handle() {
-                    if let RawWindowHandle::AppKit(appkit_handle) = handle.as_raw() {
-                        unsafe {
-                            let view = appkit_handle.ns_view.cast::<NSView>().as_ref();
-                            if let Some(ns_window) = view.window() {
-                                ns_window.orderFrontRegardless();
-                            }
-                        }
-                    }
+                self.sync_window_level(true);
+                if let Some(ns_window) = appkit_window(&*self.window) {
+                    ns_window.orderFrontRegardless();
                 }
                 let mtm =
                     MainThreadMarker::new().expect("set_visible must be called on main thread");
@@ -479,6 +469,42 @@ impl Window {
     #[inline]
     pub fn focus(&self) {
         self.window.focus_window();
+    }
+
+    /// Synchronize the macOS window level and z-order with focus state and any
+    /// overlapping system permission/authentication prompt windows.
+    ///
+    /// While focused and unobstructed by system prompts, the panel stays at
+    /// `NSStatusWindowLevel` so it overlays fullscreen Spaces. When unfocused it
+    /// drops to `NSFloatingWindowLevel`, and if a system prompt (including
+    /// focusless `universalAccessAuthWarn` alerts at `layer=0`) overlaps the
+    /// panel, the panel steps below that prompt so it is never obscured.
+    pub fn sync_window_level(&self, is_focused: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(ns_window) = appkit_window(&*self.window) {
+            let base_level = if is_focused { NSStatusWindowLevel } else { NSFloatingWindowLevel };
+            let our_wid = ns_window.windowNumber();
+            if our_wid > 0 {
+                if let Some(prompt) = find_overlapping_system_prompt(our_wid) {
+                    let target_level =
+                        if prompt.layer > 0 { (prompt.layer - 1).min(base_level) } else { 0 };
+                    let level_changed = ns_window.level() != target_level;
+                    if level_changed {
+                        ns_window.setLevel(target_level);
+                    }
+                    if target_level == prompt.layer && (level_changed || prompt.obscured_by_us) {
+                        ns_window
+                            .orderWindow_relativeTo(NSWindowOrderingMode::Below, prompt.window_id);
+                    }
+                    return;
+                }
+            }
+            if ns_window.level() != base_level {
+                ns_window.setLevel(base_level);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = is_focused;
     }
 
     #[allow(dead_code)]
@@ -752,14 +778,153 @@ bitflags! {
 }
 
 #[cfg(target_os = "macos")]
+fn appkit_window(window: &dyn WinitWindow) -> Option<Retained<NSWindow>> {
+    let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    assert!(MainThreadMarker::new().is_some());
+    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    view.window()
+}
+
+#[cfg(target_os = "macos")]
 fn use_srgb_color_space(window: &dyn WinitWindow) {
-    let view = match window.window_handle().unwrap().as_raw() {
-        RawWindowHandle::AppKit(handle) => {
-            assert!(MainThreadMarker::new().is_some());
-            unsafe { handle.ns_view.cast::<NSView>().as_ref() }
-        },
-        _ => return,
+    appkit_window(window).unwrap().setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
+}
+
+#[cfg(target_os = "macos")]
+struct OverlappingSystemPrompt {
+    window_id: isize,
+    layer: isize,
+    obscured_by_us: bool,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct WindowRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[cfg(target_os = "macos")]
+impl WindowRect {
+    fn from_dict(dict: &objc2_core_foundation::CFDictionary) -> Option<Self> {
+        use objc2_core_foundation::{CFNumber, CFString};
+
+        let x = cf_dict_get::<CFNumber>(dict, &CFString::from_static_str("X"))?.as_f64()?;
+        let y = cf_dict_get::<CFNumber>(dict, &CFString::from_static_str("Y"))?.as_f64()?;
+        let w = cf_dict_get::<CFNumber>(dict, &CFString::from_static_str("Width"))?.as_f64()?;
+        let h = cf_dict_get::<CFNumber>(dict, &CFString::from_static_str("Height"))?.as_f64()?;
+        (w > 0.0 && h > 0.0).then_some(Self { x, y, w, h })
+    }
+
+    fn intersects(self, other: Self) -> bool {
+        self.x < other.x + other.w
+            && self.x + self.w > other.x
+            && self.y < other.y + other.h
+            && self.y + self.h > other.y
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn cf_dict_get<'a, T: objc2_core_foundation::ConcreteType>(
+    dict: &'a objc2_core_foundation::CFDictionary,
+    key: &objc2_core_foundation::CFString,
+) -> Option<&'a T> {
+    let ptr = unsafe { dict.value((key as *const objc2_core_foundation::CFString).cast()) };
+    let cf_type = unsafe { ptr.cast::<objc2_core_foundation::CFType>().as_ref() }?;
+    cf_type.downcast_ref::<T>()
+}
+
+#[cfg(target_os = "macos")]
+fn is_system_prompt_owner(owner: &str) -> bool {
+    matches!(
+        owner,
+        "universalAccessAuthWarn"
+            | "UserNotificationCenter"
+            | "SecurityAgent"
+            | "CoreServicesUIAgent"
+            | "LocalAuthentication"
+            | "coreautha"
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn find_overlapping_system_prompt(our_wid: isize) -> Option<OverlappingSystemPrompt> {
+    use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType};
+    use objc2_core_graphics::{
+        CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowAlpha,
+        kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerName,
     };
 
-    view.window().unwrap().setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
+    struct PromptCandidate {
+        index: isize,
+        window_id: isize,
+        layer: isize,
+        bounds: WindowRect,
+    }
+
+    let (key_number, key_bounds, key_alpha, key_owner, key_layer) = unsafe {
+        (kCGWindowNumber, kCGWindowBounds, kCGWindowAlpha, kCGWindowOwnerName, kCGWindowLayer)
+    };
+
+    let array = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID)?;
+    let count = array.count();
+    let mut our_index = None;
+    let mut our_bounds = None;
+    let mut candidates = Vec::new();
+
+    for index in 0..count {
+        let entry_ptr = unsafe { array.value_at_index(index) };
+        let Some(entry_type) = (unsafe { entry_ptr.cast::<CFType>().as_ref() }) else {
+            continue;
+        };
+        let Some(dict) = entry_type.downcast_ref::<CFDictionary>() else {
+            continue;
+        };
+        let Some(wid) = cf_dict_get::<CFNumber>(dict, key_number).and_then(|n| n.as_isize()) else {
+            continue;
+        };
+
+        if wid == our_wid {
+            our_index = Some(index);
+            our_bounds =
+                cf_dict_get::<CFDictionary>(dict, key_bounds).and_then(WindowRect::from_dict);
+            continue;
+        }
+
+        let alpha = cf_dict_get::<CFNumber>(dict, key_alpha).and_then(|n| n.as_f64()).unwrap_or(1.0);
+        if alpha <= 0.0 {
+            continue;
+        }
+
+        let Some(owner) = cf_dict_get::<CFString>(dict, key_owner).map(|s| s.to_string()) else {
+            continue;
+        };
+        if !is_system_prompt_owner(&owner) {
+            continue;
+        }
+
+        let layer = cf_dict_get::<CFNumber>(dict, key_layer).and_then(|n| n.as_isize()).unwrap_or(0);
+        let Some(bounds) =
+            cf_dict_get::<CFDictionary>(dict, key_bounds).and_then(WindowRect::from_dict)
+        else {
+            continue;
+        };
+
+        candidates.push(PromptCandidate { index, window_id: wid, layer, bounds });
+    }
+
+    let our_index = our_index?;
+    let our_bounds = our_bounds?;
+
+    candidates.into_iter().find(|c| c.bounds.intersects(our_bounds)).map(|c| {
+        OverlappingSystemPrompt {
+            window_id: c.window_id,
+            layer: c.layer,
+            obscured_by_us: our_index < c.index,
+        }
+    })
 }

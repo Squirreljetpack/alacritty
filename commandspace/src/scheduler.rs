@@ -29,6 +29,7 @@ pub enum Topic {
     BlinkTimeout,
     Frame,
     TabBarHide,
+    SystemPromptCheck,
 }
 
 /// Event scheduled to be emitted at a specific time.

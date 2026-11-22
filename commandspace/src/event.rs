@@ -170,6 +170,8 @@ impl Processor {
 
         self.record_window();
         self.flush_pending_messages(window_id);
+        #[cfg(target_os = "macos")]
+        self.schedule_system_prompt_check(window_id);
 
         Ok(())
     }
@@ -193,8 +195,23 @@ impl Processor {
 
         self.record_window();
         self.flush_pending_messages(window_id);
+        #[cfg(target_os = "macos")]
+        self.schedule_system_prompt_check(window_id);
 
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn schedule_system_prompt_check(&mut self, window_id: WindowId) {
+        let timer_id = TimerId::new(Topic::SystemPromptCheck, window_id);
+        if !self.scheduler.scheduled(timer_id) {
+            self.scheduler.schedule(
+                Event::new(EventType::SystemPromptCheck, window_id),
+                Duration::from_millis(250),
+                true,
+                timer_id,
+            );
+        }
     }
 
     /// Remove a window, returning focus to the application it was covering.
@@ -489,8 +506,12 @@ impl ApplicationHandler for Processor {
                         );
                     }
 
+                    let mut showed = false;
                     match action {
-                        GlobalWindowAction::Focus => window_context.show(),
+                        GlobalWindowAction::Focus => {
+                            window_context.show();
+                            showed = true;
+                        },
                         GlobalWindowAction::Toggle => {
                             // The global hotkey steals focus on some platforms, and the focus-loss
                             // handler turns that into an auto-hide, so a fresh focus loss means
@@ -510,10 +531,11 @@ impl ApplicationHandler for Processor {
                                 !(self.config.window.hide_on_focus_lost && focus_lost_recently)
                             };
                             if show {
-                                window_context.show()
+                                window_context.show();
+                                showed = true;
                             } else {
-                                window_context.display.hide()
-                            };
+                                window_context.display.hide();
+                            }
 
                             #[cfg(debug_assertions)]
                             {
@@ -535,6 +557,7 @@ impl ApplicationHandler for Processor {
 
                             if show {
                                 window_context.show();
+                                showed = true;
                             }
 
                             #[cfg(debug_assertions)]
@@ -542,6 +565,11 @@ impl ApplicationHandler for Processor {
                                 dbg!(show, window_context.display.visible);
                             }
                         },
+                    }
+                    #[cfg(target_os = "macos")]
+                    if showed {
+                        let window_id = window_context.id();
+                        self.schedule_system_prompt_check(window_id);
                     }
                 },
 
@@ -771,6 +799,7 @@ pub enum EventType {
     Frame,
     Quit,
     TabBarHide,
+    SystemPromptCheck,
 }
 
 impl From<TerminalEvent> for EventType {
@@ -2159,6 +2188,19 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     | TerminalEvent::Wakeup
                     | TerminalEvent::Notify { .. } => (),
                 },
+                EventType::SystemPromptCheck => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        if self.ctx.display.visible {
+                            let focused = self.ctx.display.is_focused;
+                            self.ctx.display.window.sync_window_level(focused);
+                        } else {
+                            let timer_id =
+                                TimerId::new(Topic::SystemPromptCheck, self.ctx.display.window.id());
+                            self.ctx.scheduler.unschedule(timer_id);
+                        }
+                    }
+                },
                 EventType::Message(_)
                 | EventType::ConfigReload
                 | EventType::CreateWindow
@@ -2240,6 +2282,21 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                         // Reset the urgency hint when gaining focus.
                         if is_focused {
                             self.ctx.window().set_urgent(false);
+                        }
+
+                        self.ctx.window().sync_window_level(is_focused);
+                        #[cfg(target_os = "macos")]
+                        if self.ctx.display.visible {
+                            let window_id = self.ctx.display.window.id();
+                            let timer_id = TimerId::new(Topic::SystemPromptCheck, window_id);
+                            if !self.ctx.scheduler.scheduled(timer_id) {
+                                self.ctx.scheduler.schedule(
+                                    Event::new(EventType::SystemPromptCheck, window_id),
+                                    Duration::from_millis(250),
+                                    true,
+                                    timer_id,
+                                );
+                            }
                         }
 
                         // note that pressing hotkey can cause it to become unfocused
