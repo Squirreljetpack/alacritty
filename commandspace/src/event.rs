@@ -65,6 +65,7 @@ use crate::global_tray::{self, Tray};
 use crate::input::{self, ActionContext as _, FONT_SIZE_STEP};
 use crate::logging::{LOG_TARGET_CONFIG, LOG_TARGET_WINIT};
 use crate::message_bar::{Message, MessageBuffer};
+use crate::poll::Poll;
 use crate::scheduler::{Scheduler, TimerId, Topic};
 use crate::window_context::WindowContext;
 
@@ -170,8 +171,7 @@ impl Processor {
 
         self.record_window();
         self.flush_pending_messages(window_id);
-        #[cfg(target_os = "macos")]
-        self.schedule_system_prompt_check(window_id);
+        crate::poll::schedule_all(&mut self.scheduler, window_id);
 
         Ok(())
     }
@@ -195,23 +195,9 @@ impl Processor {
 
         self.record_window();
         self.flush_pending_messages(window_id);
-        #[cfg(target_os = "macos")]
-        self.schedule_system_prompt_check(window_id);
+        crate::poll::schedule_all(&mut self.scheduler, window_id);
 
         Ok(())
-    }
-
-    #[cfg(target_os = "macos")]
-    fn schedule_system_prompt_check(&mut self, window_id: WindowId) {
-        let timer_id = TimerId::new(Topic::SystemPromptCheck, window_id);
-        if !self.scheduler.scheduled(timer_id) {
-            self.scheduler.schedule(
-                Event::new(EventType::SystemPromptCheck, window_id),
-                Duration::from_millis(250),
-                true,
-                timer_id,
-            );
-        }
     }
 
     /// Remove a window, returning focus to the application it was covering.
@@ -566,10 +552,9 @@ impl ApplicationHandler for Processor {
                             }
                         },
                     }
-                    #[cfg(target_os = "macos")]
                     if showed {
                         let window_id = window_context.id();
-                        self.schedule_system_prompt_check(window_id);
+                        crate::poll::schedule_all(&mut self.scheduler, window_id);
                     }
                 },
 
@@ -799,7 +784,7 @@ pub enum EventType {
     Frame,
     Quit,
     TabBarHide,
-    SystemPromptCheck,
+    Poll(Poll),
 }
 
 impl From<TerminalEvent> for EventType {
@@ -2095,6 +2080,23 @@ pub struct AccumulatedScroll {
 
 impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
     /// Handle events from winit.
+    /// Run a window poll, retiring it while the window is hidden.
+    fn run_poll(&mut self, poll: Poll) {
+        if !self.ctx.display.visible {
+            let window_id = self.ctx.display.window.id();
+            self.ctx.scheduler.unschedule(poll.timer_id(window_id));
+            return;
+        }
+
+        match poll {
+            #[cfg(target_os = "macos")]
+            Poll::SystemPrompt => {
+                let focused = self.ctx.display.is_focused;
+                self.ctx.display.window.sync_window_level(focused);
+            },
+        }
+    }
+
     pub fn handle_event(&mut self, event: WinitEvent) {
         match event {
             WinitEvent::UserEvent(Event { payload, .. }) => match payload {
@@ -2188,19 +2190,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     | TerminalEvent::Wakeup
                     | TerminalEvent::Notify { .. } => (),
                 },
-                EventType::SystemPromptCheck => {
-                    #[cfg(target_os = "macos")]
-                    {
-                        if self.ctx.display.visible {
-                            let focused = self.ctx.display.is_focused;
-                            self.ctx.display.window.sync_window_level(focused);
-                        } else {
-                            let timer_id =
-                                TimerId::new(Topic::SystemPromptCheck, self.ctx.display.window.id());
-                            self.ctx.scheduler.unschedule(timer_id);
-                        }
-                    }
-                },
+                EventType::Poll(poll) => self.run_poll(poll),
                 EventType::Message(_)
                 | EventType::ConfigReload
                 | EventType::CreateWindow
@@ -2285,18 +2275,9 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                         }
 
                         self.ctx.window().sync_window_level(is_focused);
-                        #[cfg(target_os = "macos")]
                         if self.ctx.display.visible {
                             let window_id = self.ctx.display.window.id();
-                            let timer_id = TimerId::new(Topic::SystemPromptCheck, window_id);
-                            if !self.ctx.scheduler.scheduled(timer_id) {
-                                self.ctx.scheduler.schedule(
-                                    Event::new(EventType::SystemPromptCheck, window_id),
-                                    Duration::from_millis(250),
-                                    true,
-                                    timer_id,
-                                );
-                            }
+                            crate::poll::schedule_all(self.ctx.scheduler, window_id);
                         }
 
                         // note that pressing hotkey can cause it to become unfocused

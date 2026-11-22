@@ -7,6 +7,8 @@ use winit::window::WindowId;
 
 use crate::event::{Event, EventLoopProxy};
 
+use crate::poll::Poll;
+
 /// ID uniquely identifying a timer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TimerId {
@@ -29,7 +31,7 @@ pub enum Topic {
     BlinkTimeout,
     Frame,
     TabBarHide,
-    SystemPromptCheck,
+    Poll(Poll),
 }
 
 /// Event scheduled to be emitted at a specific time.
