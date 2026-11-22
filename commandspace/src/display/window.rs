@@ -419,35 +419,9 @@ impl Window {
 
     #[inline]
     pub fn set_visible(&self, visibility: bool) {
-        self.window.set_visible(visibility);
+        if !visibility {
+            self.window.set_visible(false);
 
-        // todo: check if this should be universally set in ::Occluded
-        if visibility {
-            #[cfg(target_os = "macos")]
-            {
-                self.sync_window_level(true);
-                if let Some(ns_window) = appkit_window(&*self.window) {
-                    ns_window.orderFrontRegardless();
-                }
-                let mtm =
-                    MainThreadMarker::new().expect("set_visible must be called on main thread");
-                let app = NSApplication::sharedApplication(mtm);
-                if app.isHidden() {
-                    app.unhide(None);
-                }
-                app.activate();
-            }
-
-            self.window.focus_window();
-            #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
-            {
-                use cba::bait::ResultExt;
-
-                let window_handle =
-                    self.window.window_handle().expect("Failed to get window handle").as_raw();
-                Window::apply_sticky_x11(window_handle)._elog();
-            }
-        } else {
             #[cfg(target_os = "macos")]
             {
                 let mtm =
@@ -456,6 +430,41 @@ impl Window {
                 // application that was frontmost before CommandSpace was focused.
                 NSApplication::sharedApplication(mtm).hide(None);
             }
+            return;
+        }
+
+        // AppKit ignores window ordering inside a hidden application, and the hide set cannot
+        // restore the window either because it is ordered out before the app is hidden. Lift and
+        // activate the application first so the ordering below lands.
+        #[cfg(target_os = "macos")]
+        {
+            let mtm = MainThreadMarker::new().expect("set_visible must be called on main thread");
+            let app = NSApplication::sharedApplication(mtm);
+            if app.isHidden() {
+                app.unhide(None);
+            }
+            app.activate();
+        }
+
+        self.window.set_visible(true);
+
+        // todo: check if this should be universally set in ::Occluded
+        #[cfg(target_os = "macos")]
+        {
+            self.sync_window_level(true);
+            if let Some(ns_window) = appkit_window(&*self.window) {
+                ns_window.orderFrontRegardless();
+            }
+        }
+
+        self.window.focus_window();
+        #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
+        {
+            use cba::bait::ResultExt;
+
+            let window_handle =
+                self.window.window_handle().expect("Failed to get window handle").as_raw();
+            Window::apply_sticky_x11(window_handle)._elog();
         }
     }
 
