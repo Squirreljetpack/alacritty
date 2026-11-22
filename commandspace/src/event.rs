@@ -60,7 +60,6 @@ use crate::display::color::Rgb;
 use crate::display::hint::HintMatch;
 use crate::display::window::{ImeInhibitor, Window};
 use crate::display::{Display, Preedit, SizeInfo};
-use crate::global_hotkey::LOST_FOCUS;
 use crate::global_tray::{self, Tray};
 use crate::input::{self, ActionContext as _, FONT_SIZE_STEP};
 use crate::logging::{LOG_TARGET_CONFIG, LOG_TARGET_WINIT};
@@ -446,10 +445,12 @@ impl ApplicationHandler for Processor {
                 },
                 // Create a new terminal window.
                 (EventType::CreateWindow, _) => {
-                    // focus if nonempty
+                    // Show and focus if a window already exists.
                     if !self.windows.is_empty() {
-                        if let Some(window) = self.windows.values().next() {
-                            window.display.window.focus();
+                        if let Some(window_context) = self.windows.values_mut().next() {
+                            window_context.show();
+                            let window_id = window_context.id();
+                            crate::poll::schedule_all(&mut self.scheduler, window_id);
                         }
                         return;
                     }
@@ -483,58 +484,17 @@ impl ApplicationHandler for Processor {
                         return;
                     };
 
-                    #[cfg(debug_assertions)]
-                    {
-                        dbg!(
-                            window_context.display.visible,
-                            window_context.display.is_focused,
-                            LOST_FOCUS.lock().map(|x| Instant::now().duration_since(x))
-                        );
-                    }
-
-                    let mut showed = false;
-                    match action {
+                    let showed = match action {
                         GlobalWindowAction::Focus => {
                             window_context.show();
-                            showed = true;
+                            true
                         },
                         GlobalWindowAction::Toggle => {
-                            // The global hotkey steals focus on some platforms, and the focus-loss
-                            // handler turns that into an auto-hide, so a fresh focus loss means
-                            // this press already dismissed the window.
-                            let focus_lost_recently = LOST_FOCUS.lock().take().is_some_and(|i| {
-                                Instant::now().duration_since(i)
-                                    <= self.extra.lost_focus_ignore_duration
-                            });
-
-                            let show = if window_context.display.visible {
-                                // Dismiss a visible window unless it is unfocused and has been for
-                                // longer than the ignore duration.
-                                !window_context.display.is_focused && !focus_lost_recently
-                            } else {
-                                // A hidden window stays hidden when the focus-loss handler just
-                                // hid it for this press; otherwise the hotkey brings it back.
-                                !(self.config.window.hide_on_focus_lost && focus_lost_recently)
-                            };
-                            if show {
-                                window_context.show();
-                                showed = true;
-                            } else {
-                                window_context.display.hide();
-                            }
-
-                            #[cfg(debug_assertions)]
-                            {
-                                dbg!(show, window_context.display.visible);
-                            }
+                            window_context.toggle(self.extra.lost_focus_ignore_duration)
                         },
                         GlobalWindowAction::Reinitialize => {
-                            let show = !window_context.display.visible
-                                || (!window_context.display.is_focused
-                                    && LOST_FOCUS.lock().take().is_none_or(|i| {
-                                        Instant::now().duration_since(i)
-                                            > self.extra.lost_focus_ignore_duration
-                                    }));
+                            let show = window_context
+                                .decide_reinitialize(self.extra.lost_focus_ignore_duration);
 
                             let is_visible = window_context.display.visible;
                             if let Err(err) = window_context.reinitialize(is_visible) {
@@ -543,15 +503,11 @@ impl ApplicationHandler for Processor {
 
                             if show {
                                 window_context.show();
-                                showed = true;
                             }
 
-                            #[cfg(debug_assertions)]
-                            {
-                                dbg!(show, window_context.display.visible);
-                            }
+                            show
                         },
-                    }
+                    };
                     if showed {
                         let window_id = window_context.id();
                         crate::poll::schedule_all(&mut self.scheduler, window_id);
@@ -2091,7 +2047,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
         match poll {
             #[cfg(target_os = "macos")]
             Poll::SystemPrompt => {
-                let focused = self.ctx.display.is_focused;
+                let focused = self.ctx.display.focus.is_focused;
                 self.ctx.display.window.sync_window_level(focused);
             },
         }
@@ -2269,30 +2225,26 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                             *self.ctx.dirty = true;
                         }
 
-                        // Reset the urgency hint when gaining focus.
                         if is_focused {
+                            // Reset the urgency hint when gaining focus.
                             self.ctx.window().set_urgent(false);
-                        }
-
-                        self.ctx.window().sync_window_level(is_focused);
-                        if self.ctx.display.visible {
-                            let window_id = self.ctx.display.window.id();
-                            crate::poll::schedule_all(self.ctx.scheduler, window_id);
-                        }
-
-                        // note that pressing hotkey can cause it to become unfocused
-                        if is_focused {
-                            // we don't set this because window can briefly regain focus after hiding
-                            // we show if either visible or not focused so this has the correct effect
-                            // self.ctx.display.visible = true
+                            self.ctx.display.focus.on_focus_gained(self.ctx.display.visible);
                         } else {
-                            *LOST_FOCUS.lock() = Some(Instant::now());
-
-                            if self.ctx.config.window.hide_on_focus_lost && self.ctx.display.visible {
+                            let should_auto_hide = self.ctx.display.focus.on_focus_lost(
+                                Instant::now(),
+                                self.ctx.display.visible,
+                                self.ctx.config.window.hide_on_focus_lost,
+                            );
+                            if should_auto_hide {
                                 self.ctx.display.hide();
                             }
                         }
-                        self.ctx.display.is_focused = is_focused;
+
+                        if self.ctx.display.visible {
+                            self.ctx.window().sync_window_level(is_focused);
+                            let window_id = self.ctx.display.window.id();
+                            crate::poll::schedule_all(self.ctx.scheduler, window_id);
+                        }
 
                         self.ctx.update_cursor_blinking();
                         self.on_focus_change(is_focused);
@@ -2302,11 +2254,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     },
                     WindowEvent::Occluded(occluded) => {
                         *self.ctx.occluded = occluded;
-                        _dbg!(occluded);
-                        if occluded {
-                            self.ctx.display().hide();
-                        }
-                        // x11 windows can spawn unfocused. But they emit an occluded: false event we can listen on.
+                        // X11 windows can spawn unfocused. But they emit an occluded: false event we can listen on.
                         #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
                         if !occluded && self.ctx.display.visible {
                             self.ctx.display.window.focus();

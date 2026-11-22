@@ -85,7 +85,7 @@
   core-text                = "22"
   objc2                    = "0.6.1"
   objc2-core-foundation    = { version = "0.3", default-features = false, features = [ "std", "CFCGTypes", "CFRunLoop", "CFArray", "CFDictionary", "CFNumber", "CFString" ] }
-  objc2-core-graphics      = { version = "0.3", default-features = false, features = [ "std", "CGWindow", "objc2" ] }
+  objc2-core-graphics      = { version = "0.3", default-features = false, features = [ "std", "CGGeometry", "CGWindow", "objc2" ] }
   objc2-foundation         = { version = "0.3", default-features = false, features = [ "std", "NSString", "NSLocale", "NSUserDefaults", "NSData" ] }
   objc2-app-kit            = { version = "0.3", default-features = false, features = [ "libc", "std", "NSAlert", "NSApplication", "NSColorSpace", "NSGraphics", "NSImage", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace" ] }
   objc2-service-management = { version = "0.3.2", features = [ "SMAppService" ] }

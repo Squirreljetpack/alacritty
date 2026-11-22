@@ -50,6 +50,7 @@ use crate::display::hint::{HintMatch, HintState};
 use crate::display::meter::Meter;
 use crate::display::window::Window;
 use crate::event::{Event, EventType, Mouse, SearchState};
+use crate::focus::FocusState;
 use crate::message_bar::{MessageBuffer, MessageType};
 use crate::renderer::graphics::RenderList;
 use crate::renderer::rects::{RenderLine, RenderLines, RenderRect};
@@ -393,7 +394,7 @@ pub struct Display {
     pub window: Window,
     pub size_info: SizeInfo,
     pub visible: bool,
-    pub is_focused: bool,
+    pub focus: FocusState,
 
     /// Hint highlighted by the mouse.
     pub highlighted_hint: Option<HintMatch>,
@@ -588,13 +589,14 @@ impl Display {
             meter: Default::default(),
             ime: Default::default(),
             visible: true,
-            is_focused: false,
+            focus: FocusState::default(),
         })
     }
 
     pub fn show(&mut self) {
         self.window.set_visible(true);
         self.visible = true;
+        self.focus.clear_pending_focus_loss();
     }
 
     pub fn hide(&mut self) {

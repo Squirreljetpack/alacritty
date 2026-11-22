@@ -33,6 +33,7 @@ use crate::event::{
     ActionContext, Event, EventLoopProxy, EventProxy, EventType, SearchState, TouchPurpose,
     WinitEvent,
 };
+use crate::focus::{self, ToggleDecision, WindowSnapshot};
 use crate::message_bar::MessageBuffer;
 use crate::scheduler::{Scheduler, TimerId, Topic};
 use crate::tab::{Tab, TabId, TabOp, TabRect};
@@ -234,12 +235,63 @@ impl WindowContext {
     /// Show the window, surfacing notification activity that happened while it was hidden.
     pub fn show(&mut self) {
         let was_visible = self.display.visible;
+        self.occluded = false;
         self.display.show();
+
+        if self.dirty && self.display.window.has_frame {
+            self.display.window.request_redraw();
+        }
 
         if !was_visible && self.pending_notifications {
             self.pending_notifications = false;
             self.trigger_tab_bar_temporary_visibility();
         }
+    }
+
+    /// Build a point-in-time snapshot combining tracked state with live OS window queries.
+    pub fn window_snapshot(&self) -> WindowSnapshot {
+        WindowSnapshot {
+            tracked_visible: self.display.visible,
+            tracked_focused: self.display.focus.is_focused,
+            os_visible: self.display.window.is_visible(),
+            os_focused: self.display.window.has_focus(),
+        }
+    }
+
+    /// Toggle visibility/focus according to tracked + OS state and recent focus loss.
+    /// Returns `true` if the window was shown.
+    pub fn toggle(&mut self, lost_focus_ignore_duration: Duration) -> bool {
+        let snapshot = self.window_snapshot();
+        let decision = focus::decide_toggle(
+            snapshot,
+            &mut self.display.focus,
+            lost_focus_ignore_duration,
+            Instant::now(),
+        );
+
+        log::debug!("Toggle decision: snapshot={snapshot:?}, decision={decision:?}");
+
+        match decision {
+            ToggleDecision::Show => {
+                self.show();
+                true
+            },
+            ToggleDecision::Hide => {
+                self.display.hide();
+                false
+            },
+        }
+    }
+
+    /// Decide whether a reinitialize request should also raise/show the window afterward.
+    pub fn decide_reinitialize(&mut self, lost_focus_ignore_duration: Duration) -> bool {
+        let snapshot = self.window_snapshot();
+        focus::decide_reinitialize_show(
+            snapshot,
+            &mut self.display.focus,
+            lost_focus_ignore_duration,
+            Instant::now(),
+        )
     }
 
     /// Handle a desktop notification request from a tab.
@@ -264,7 +316,7 @@ impl WindowContext {
             self.pending_notifications = true;
         }
 
-        if !self.display.visible || !self.display.is_focused {
+        if !self.display.visible || !self.display.focus.is_focused {
             self.display.window.set_urgent(true);
         }
 
@@ -738,6 +790,19 @@ impl WindowContext {
             }
         }
 
+        let is_redraw = matches!(event, WinitEvent::WindowEvent(WindowEvent::RedrawRequested));
+        // Process focus and occlusion changes immediately so global hotkey/tray toggles queued via
+        // `proxy_wake_up` never race against stale state in `event_queue`.
+        let flush_immediately = matches!(
+            event,
+            WinitEvent::AboutToWait
+                | WinitEvent::WindowEvent(
+                    WindowEvent::RedrawRequested
+                        | WindowEvent::Focused(_)
+                        | WindowEvent::Occluded(_),
+                )
+        );
+
         match event {
             WinitEvent::AboutToWait | WinitEvent::WindowEvent(WindowEvent::RedrawRequested) => {
                 // Skip further event handling with no staged updates.
@@ -749,7 +814,9 @@ impl WindowContext {
             },
             event => {
                 self.event_queue.push(event);
-                return;
+                if !flush_immediately {
+                    return;
+                }
             },
         }
 
@@ -844,11 +911,7 @@ impl WindowContext {
         }
 
         // Don't call `request_redraw` when event is `RedrawRequested`.
-        if self.dirty
-            && self.display.window.has_frame
-            && !self.occluded
-            && !matches!(event, WinitEvent::WindowEvent(WindowEvent::RedrawRequested))
-        {
+        if self.dirty && self.display.window.has_frame && !self.occluded && !is_redraw {
             self.display.window.request_redraw();
         }
     }

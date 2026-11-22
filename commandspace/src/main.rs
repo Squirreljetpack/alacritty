@@ -37,6 +37,7 @@ use commandspace_config::paths;
 mod daemon;
 mod display;
 mod event;
+mod focus;
 mod input;
 mod logging;
 #[cfg(target_os = "macos")]

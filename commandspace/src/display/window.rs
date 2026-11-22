@@ -24,10 +24,7 @@ use winit::window::{
 #[cfg(target_os = "macos")]
 use {
     objc2::{MainThreadMarker, rc::Retained},
-    objc2_app_kit::{
-        NSApplication, NSColorSpace, NSFloatingWindowLevel, NSStatusWindowLevel, NSView, NSWindow,
-        NSWindowOrderingMode,
-    },
+    objc2_app_kit::{NSApplication, NSColorSpace, NSStatusWindowLevel, NSView, NSWindow},
     winit::platform::macos::{OptionAsAlt, WindowAttributesMacOS, WindowExtMacOS},
 };
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -231,9 +228,10 @@ impl Window {
                 ns_window.setHasShadow(false);
                 ns_window.setLevel(NSStatusWindowLevel);
                 // CommandSpace orders the window out itself, so keep it out of the app's
-                // hide set: app-level hide/unhide then carries activation only, and an
-                // unhide cannot put the window back on screen behind our back.
+                // hide set and disable NSPanel's automatic hide-on-deactivate behavior: otherwise
+                // losing focus orders out the panel behind our back and breaks subsequent raises.
                 ns_window.setCanHide(false);
+                ns_window.setHidesOnDeactivate(false);
             },
 
             // --- Windows (Win32) ---
@@ -426,16 +424,19 @@ impl Window {
             {
                 let mtm =
                     MainThreadMarker::new().expect("set_visible must be called on main thread");
-                // Hiding the application deactivates it, so macOS hands activation to the
-                // application that was frontmost before CommandSpace was focused.
-                NSApplication::sharedApplication(mtm).hide(None);
+                let app = NSApplication::sharedApplication(mtm);
+                // Hiding the application hands activation back to the previously frontmost app;
+                // only do so while active so an out-of-band hide cannot disturb another app.
+                if app.isActive() {
+                    app.hide(None);
+                }
             }
             return;
         }
 
         // AppKit ignores window ordering inside a hidden application, and the hide set cannot
         // restore the window either because it is ordered out before the app is hidden. Lift and
-        // activate the application first so the ordering below lands.
+        // activate the application first so the ordering below lands even when triggered globally.
         #[cfg(target_os = "macos")]
         {
             let mtm = MainThreadMarker::new().expect("set_visible must be called on main thread");
@@ -443,21 +444,25 @@ impl Window {
             if app.isHidden() {
                 app.unhide(None);
             }
-            app.activate();
+            // Cooperative `app.activate()` is ignored on macOS 14+ when another app is frontmost.
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
         }
 
         self.window.set_visible(true);
 
-        // todo: check if this should be universally set in ::Occluded
         #[cfg(target_os = "macos")]
-        {
-            self.sync_window_level(true);
-            if let Some(ns_window) = appkit_window(&*self.window) {
-                ns_window.orderFrontRegardless();
-            }
+        if let Some(ns_window) = appkit_window(&*self.window) {
+            ns_window.makeKeyAndOrderFront(None);
+            ns_window.orderFrontRegardless();
         }
 
         self.window.focus_window();
+
+        // Ordering front and focusing bring the panel above any open system prompt, so sync the
+        // window level afterwards.
+        #[cfg(target_os = "macos")]
+        self.sync_window_level(true);
         #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
         {
             use cba::bait::ResultExt;
@@ -475,55 +480,27 @@ impl Window {
         self.window.set_title(&self.title);
     }
 
+    #[cfg_attr(any(not(feature = "x11"), target_os = "macos", windows), allow(dead_code))]
     #[inline]
     pub fn focus(&self) {
         self.window.focus_window();
     }
 
-    /// Synchronize the macOS window level and z-order with focus state and any
-    /// overlapping system permission/authentication prompt windows.
-    ///
-    /// While focused and unobstructed by system prompts, the panel stays at
-    /// `NSStatusWindowLevel` so it overlays fullscreen Spaces. When unfocused it
-    /// drops to `NSFloatingWindowLevel`, and if a system prompt (including
-    /// focusless `universalAccessAuthWarn` alerts at `layer=0`) overlaps the
-    /// panel, the panel steps below that prompt so it is never obscured.
+    /// Synchronize the macOS window level and z-order with focus state and any overlapping system
+    /// prompts.
     pub fn sync_window_level(&self, is_focused: bool) {
         #[cfg(target_os = "macos")]
         if let Some(ns_window) = appkit_window(&*self.window) {
-            let base_level = if is_focused { NSStatusWindowLevel } else { NSFloatingWindowLevel };
-            let our_wid = ns_window.windowNumber();
-            if our_wid > 0 {
-                if let Some(prompt) = find_overlapping_system_prompt(our_wid) {
-                    // Matching the prompt's layer and ordering directly below it keeps the panel
-                    // directly beneath the prompt instead of behind every other window of that
-                    // layer. A prompt at or above our ceiling cannot be yielded to, so the base
-                    // level is already as low as it can go.
-                    let target_level = prompt.layer.min(base_level);
-                    if ns_window.level() != target_level {
-                        ns_window.setLevel(target_level);
-                    }
-                    if target_level == prompt.layer {
-                        ns_window
-                            .orderWindow_relativeTo(NSWindowOrderingMode::Below, prompt.window_id);
-                    }
-                    return;
-                }
-            }
-            if ns_window.level() != base_level {
-                ns_window.setLevel(base_level);
-            }
+            crate::macos::window_level::sync(&ns_window, is_focused);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = is_focused;
     }
 
-    #[allow(dead_code)]
     #[inline]
     pub fn has_focus(&self) -> bool {
         self.window.has_focus()
     }
-    #[allow(dead_code)]
     #[inline]
     pub fn is_visible(&self) -> Option<bool> {
         self.window.is_visible()
@@ -801,139 +778,4 @@ fn appkit_window(window: &dyn WinitWindow) -> Option<Retained<NSWindow>> {
 #[cfg(target_os = "macos")]
 fn use_srgb_color_space(window: &dyn WinitWindow) {
     appkit_window(window).unwrap().setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
-}
-
-#[cfg(target_os = "macos")]
-struct OverlappingSystemPrompt {
-    window_id: isize,
-    layer: isize,
-}
-
-#[cfg(target_os = "macos")]
-#[derive(Clone, Copy)]
-struct WindowRect {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-}
-
-#[cfg(target_os = "macos")]
-impl WindowRect {
-    fn from_dict(dict: &objc2_core_foundation::CFDictionary) -> Option<Self> {
-        use objc2_core_foundation::{CFNumber, CFString};
-
-        let x = cf_dict_get::<CFNumber>(dict, &CFString::from_static_str("X"))?.as_f64()?;
-        let y = cf_dict_get::<CFNumber>(dict, &CFString::from_static_str("Y"))?.as_f64()?;
-        let w = cf_dict_get::<CFNumber>(dict, &CFString::from_static_str("Width"))?.as_f64()?;
-        let h = cf_dict_get::<CFNumber>(dict, &CFString::from_static_str("Height"))?.as_f64()?;
-        (w > 0.0 && h > 0.0).then_some(Self { x, y, w, h })
-    }
-
-    fn intersects(self, other: Self) -> bool {
-        self.x < other.x + other.w
-            && self.x + self.w > other.x
-            && self.y < other.y + other.h
-            && self.y + self.h > other.y
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn cf_dict_get<'a, T: objc2_core_foundation::ConcreteType>(
-    dict: &'a objc2_core_foundation::CFDictionary,
-    key: &objc2_core_foundation::CFString,
-) -> Option<&'a T> {
-    let ptr = unsafe { dict.value((key as *const objc2_core_foundation::CFString).cast()) };
-    let cf_type = unsafe { ptr.cast::<objc2_core_foundation::CFType>().as_ref() }?;
-    cf_type.downcast_ref::<T>()
-}
-
-#[cfg(target_os = "macos")]
-fn is_system_prompt_owner(owner: &str) -> bool {
-    matches!(
-        owner,
-        "universalAccessAuthWarn"
-            | "UserNotificationCenter"
-            | "SecurityAgent"
-            | "CoreServicesUIAgent"
-            | "LocalAuthentication"
-            | "coreautha"
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn find_overlapping_system_prompt(our_wid: isize) -> Option<OverlappingSystemPrompt> {
-    use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType};
-    use objc2_core_graphics::{
-        CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowAlpha,
-        kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerName,
-    };
-
-    struct PromptCandidate {
-        index: isize,
-        window_id: isize,
-        layer: isize,
-        bounds: WindowRect,
-    }
-
-    let (key_number, key_bounds, key_alpha, key_owner, key_layer) = unsafe {
-        (kCGWindowNumber, kCGWindowBounds, kCGWindowAlpha, kCGWindowOwnerName, kCGWindowLayer)
-    };
-
-    let array = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID)?;
-    let count = array.count();
-    let mut our_index = None;
-    let mut our_bounds = None;
-    let mut candidates = Vec::new();
-
-    for index in 0..count {
-        let entry_ptr = unsafe { array.value_at_index(index) };
-        let Some(entry_type) = (unsafe { entry_ptr.cast::<CFType>().as_ref() }) else {
-            continue;
-        };
-        let Some(dict) = entry_type.downcast_ref::<CFDictionary>() else {
-            continue;
-        };
-        let Some(wid) = cf_dict_get::<CFNumber>(dict, key_number).and_then(|n| n.as_isize()) else {
-            continue;
-        };
-
-        if wid == our_wid {
-            our_index = Some(index);
-            our_bounds =
-                cf_dict_get::<CFDictionary>(dict, key_bounds).and_then(WindowRect::from_dict);
-            continue;
-        }
-
-        let alpha = cf_dict_get::<CFNumber>(dict, key_alpha).and_then(|n| n.as_f64()).unwrap_or(1.0);
-        if alpha <= 0.0 {
-            continue;
-        }
-
-        let Some(owner) = cf_dict_get::<CFString>(dict, key_owner).map(|s| s.to_string()) else {
-            continue;
-        };
-        if !is_system_prompt_owner(&owner) {
-            continue;
-        }
-
-        let layer = cf_dict_get::<CFNumber>(dict, key_layer).and_then(|n| n.as_isize()).unwrap_or(0);
-        let Some(bounds) =
-            cf_dict_get::<CFDictionary>(dict, key_bounds).and_then(WindowRect::from_dict)
-        else {
-            continue;
-        };
-
-        candidates.push(PromptCandidate { index, window_id: wid, layer, bounds });
-    }
-
-    let our_index = our_index?;
-    let our_bounds = our_bounds?;
-
-    // Only prompts behind the panel are hidden by it; a prompt ordered in front needs nothing.
-    // Candidates are in front-to-back order, so the first match is the frontmost hidden prompt.
-    candidates
-        .into_iter()
-        .find(|c| c.index > our_index && c.bounds.intersects(our_bounds))
-        .map(|c| OverlappingSystemPrompt { window_id: c.window_id, layer: c.layer })
 }

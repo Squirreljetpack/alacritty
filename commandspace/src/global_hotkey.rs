@@ -1,6 +1,6 @@
 // #[cfg(target_os = "macos")]
 
-use std::{process::Command, time::Instant};
+use std::process::Command;
 
 use crate::{
     config::global_bindings::GlobalBindingsMap,
@@ -138,8 +138,6 @@ mod inner {
     // }
 }
 
-pub static LOST_FOCUS: Mutex<Option<Instant>> = Mutex::new(None);
-
 use crate::config::global_bindings::GlobalAction;
 use cba::broc::CommandExt;
 use easy_ext::ext;
@@ -241,4 +239,3 @@ impl GlobalAction {
 // }
 
 pub use inner::*;
-use parking_lot::Mutex;
