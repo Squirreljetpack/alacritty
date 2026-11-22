@@ -25,7 +25,7 @@ pub fn themes_dir() -> PathBuf {
     config_dir().join("themes")
 }
 
-/// The settings app, launched knowing the `fzs` path this process resolved.
+/// The settings app, launched knowing the `commandshell` path this process resolved.
 pub fn settings_command() -> std::process::Command {
     #[cfg(debug_assertions)]
     let exe = __home().join("gh/_fzs/commandspace-settings/src-tauri/target/debug/app");
@@ -33,7 +33,7 @@ pub fn settings_command() -> std::process::Command {
     let exe = __home().join("gh/_fzs/commandspace-settings/src-tauri/target/release/app");
 
     let mut command = std::process::Command::new(exe);
-    command.env(FZS_PATH_ENV, fzs_path());
+    command.env(COMMANDSHELL_PATH_ENV, commandshell_path());
     command
 }
 
@@ -81,34 +81,34 @@ expr_as_path_fn!(alacritty_config_path, config_dir().join("alacritty.toml"));
 /// Set for child processes, which cannot rediscover the binary their parent runs: a child's own
 /// executable is not inside CommandSpace.app, and a process started outside a shell only sees
 /// launchd's PATH.
-pub const FZS_PATH_ENV: &str = "COMMANDSPACE_FZS_PATH";
+pub const COMMANDSHELL_PATH_ENV: &str = "COMMANDSPACE_COMMANDSHELL_PATH";
 
-/// The `fzs` path handed down by the parent process.
-pub fn env_fzs_path() -> Option<PathBuf> {
-    std::env::var_os(FZS_PATH_ENV).map(PathBuf::from).filter(|path| path.is_file())
+/// The `commandshell` path handed down by the parent process.
+pub fn env_commandshell_path() -> Option<PathBuf> {
+    std::env::var_os(COMMANDSHELL_PATH_ENV).map(PathBuf::from).filter(|path| path.is_file())
 }
 
 /// The default program bundled into the app, resolved relative to the running executable.
-fn bundled_fzs_path() -> Option<PathBuf> {
-    // CommandSpace.app/Contents/MacOS/commandspace -> CommandSpace.app/Contents/Resources/bin/fzs
+fn bundled_commandshell_path() -> Option<PathBuf> {
+    // CommandSpace.app/Contents/MacOS/commandspace -> CommandSpace.app/Contents/Resources/bin/commandshell
     let exe = std::env::current_exe().ok()?;
-    let fzs = exe.parent()?.parent()?.join("Resources").join("bin").join("fzs");
-    fzs.is_file().then_some(fzs)
+    let commandshell = exe.parent()?.parent()?.join("Resources").join("bin").join("commandshell");
+    commandshell.is_file().then_some(commandshell)
 }
 
-// the native fzs running on this machine
-fn maybe_fzs_path() -> Option<PathBuf> {
+// the native commandshell running on this machine
+fn maybe_commandshell_path() -> Option<PathBuf> {
     // return a cached (static) result
     // in app, the path should be fixed.
     // non_app usage is not a priority so we just use which.
-    bundled_fzs_path()
-        .or_else(|| which::which("fzs").map_err(|e| eprintln!("{e}")).ok())
+    bundled_commandshell_path()
+        .or_else(|| which::which("commandshell").map_err(|e| eprintln!("{e}")).ok())
 }
 
-// the cached fzs this program uses (with env override)
+// the cached commandshell this program uses (with env override)
 expr_as_path_fn!(
-    fzs_path,
-    env_fzs_path()
-        .or_else(maybe_fzs_path)
-        .unwrap_or(PathBuf::from("/home/archr/local/paths/hacks/fzs"))
+    commandshell_path,
+    env_commandshell_path()
+        .or_else(maybe_commandshell_path)
+        .unwrap_or(PathBuf::from("/home/archr/local/paths/hacks/commandshell"))
 );

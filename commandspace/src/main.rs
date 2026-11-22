@@ -53,7 +53,6 @@ mod string;
 pub mod tab;
 mod window_context;
 
-mod fzl;
 mod global_hotkey;
 mod global_tray;
 

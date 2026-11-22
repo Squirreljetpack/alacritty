@@ -24,7 +24,7 @@ make app   # target/release/osx/CommandSpace.app
 make dmg   # target/release/osx/CommandSpace.dmg
 ```
 
-`make app` bundles the default program (`fzs`, resolved by `scripts/fzs-path.sh`)
+`make app` bundles the default program (`commandshell`, resolved by `scripts/commandshell-path.sh`)
 into `Contents/Resources/bin`, so the app does not depend on the caller's `PATH`.
 
 For development, `scripts/build-and-run.sh` builds the settings app and

@@ -121,7 +121,7 @@ pub fn specific_into_alacritty_config(
 // }
 
 // todo: lowpri: make this configurable
-use crate::paths::fzs_path;
+use crate::paths::commandshell_path;
 fn default_program() -> Program {
-    Program::WithArgs { program: fzs_path().to_path_buf(), args: vec!["run".into(), "main".into()] }
+    Program::WithArgs { program: commandshell_path().to_path_buf(), args: vec!["run".into(), "main".into()] }
 }

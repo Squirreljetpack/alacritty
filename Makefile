@@ -10,7 +10,7 @@ APP_DIR = $(RELEASE_DIR)/osx
 APP_BINARY = $(RELEASE_DIR)/$(TARGET)
 APP_BINARY_DIR = $(APP_DIR)/$(APP_NAME)/Contents/MacOS
 APP_EXTRAS_DIR = $(APP_DIR)/$(APP_NAME)/Contents/Resources
-APP_FZS_DIR = $(APP_EXTRAS_DIR)/bin
+APP_COMMANDSHELL_DIR = $(APP_EXTRAS_DIR)/bin
 
 DMG_NAME = CommandSpace.dmg
 DMG_DIR = $(RELEASE_DIR)/osx
@@ -43,10 +43,10 @@ $(APP_NAME)-%: $(TARGET)-%
 	@mkdir -p $(APP_EXTRAS_DIR)
 	@# @tic -xe alacritty,alacritty-direct -o $(APP_EXTRAS_DIR) $(TERMINFO)
 	@cp -fp $(APP_BINARY) $(APP_BINARY_DIR)
-	@mkdir -p $(APP_FZS_DIR)
-	@fzs_path="$$(./scripts/fzs-path.sh)"; \
-		if [ -z "$$fzs_path" ]; then echo "error: failed to resolve the fzs binary" >&2; exit 1; fi; \
-		cp -fp "$$fzs_path" "$(APP_FZS_DIR)/fzs"
+	@mkdir -p $(APP_COMMANDSHELL_DIR)
+	@commandshell_path="$$(./scripts/commandshell-path.sh)"; \
+		if [ -z "$$commandshell_path" ]; then echo "error: failed to resolve the commandshell binary" >&2; exit 1; fi; \
+		cp -fp "$$commandshell_path" "$(APP_COMMANDSHELL_DIR)/commandshell"
 	@touch -r "$(APP_BINARY)" "$(APP_DIR)/$(APP_NAME)"
 	@codesign --remove-signature "$(APP_DIR)/$(APP_NAME)"
 	@codesign --force --deep --sign - --entitlements "$(ASSETS_DIR)/osx/CommandSpace.entitlements" "$(APP_DIR)/$(APP_NAME)"
