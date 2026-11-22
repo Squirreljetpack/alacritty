@@ -495,13 +495,15 @@ impl Window {
             let our_wid = ns_window.windowNumber();
             if our_wid > 0 {
                 if let Some(prompt) = find_overlapping_system_prompt(our_wid) {
-                    let target_level =
-                        if prompt.layer > 0 { (prompt.layer - 1).min(base_level) } else { 0 };
-                    let level_changed = ns_window.level() != target_level;
-                    if level_changed {
+                    // Matching the prompt's layer and ordering directly below it keeps the panel
+                    // directly beneath the prompt instead of behind every other window of that
+                    // layer. A prompt at or above our ceiling cannot be yielded to, so the base
+                    // level is already as low as it can go.
+                    let target_level = prompt.layer.min(base_level);
+                    if ns_window.level() != target_level {
                         ns_window.setLevel(target_level);
                     }
-                    if target_level == prompt.layer && (level_changed || prompt.obscured_by_us) {
+                    if target_level == prompt.layer {
                         ns_window
                             .orderWindow_relativeTo(NSWindowOrderingMode::Below, prompt.window_id);
                     }
@@ -805,7 +807,6 @@ fn use_srgb_color_space(window: &dyn WinitWindow) {
 struct OverlappingSystemPrompt {
     window_id: isize,
     layer: isize,
-    obscured_by_us: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -929,11 +930,10 @@ fn find_overlapping_system_prompt(our_wid: isize) -> Option<OverlappingSystemPro
     let our_index = our_index?;
     let our_bounds = our_bounds?;
 
-    candidates.into_iter().find(|c| c.bounds.intersects(our_bounds)).map(|c| {
-        OverlappingSystemPrompt {
-            window_id: c.window_id,
-            layer: c.layer,
-            obscured_by_us: our_index < c.index,
-        }
-    })
+    // Only prompts behind the panel are hidden by it; a prompt ordered in front needs nothing.
+    // Candidates are in front-to-back order, so the first match is the frontmost hidden prompt.
+    candidates
+        .into_iter()
+        .find(|c| c.index > our_index && c.bounds.intersects(our_bounds))
+        .map(|c| OverlappingSystemPrompt { window_id: c.window_id, layer: c.layer })
 }
