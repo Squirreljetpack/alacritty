@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fmt::{self, Display, Formatter};
 
 use bitflags::bitflags;
@@ -114,6 +115,12 @@ pub struct Window {
     title: String,
 
     is_x11: bool,
+    /// True after `set_visible(true)` maps an X11 window until `Occluded(false)` / `Focused(true)`
+    /// completes the post-map raise/focus handshake.
+    pending_map_focus: Cell<bool>,
+    /// Tracks whether pre-map X11 properties (`_NET_WM_DESKTOP`, `_NET_WM_STATE`) are applied
+    /// for the current unmapped window; cleared on unmap because WMs drop them in Withdrawn state.
+    x11_props_applied: Cell<bool>,
     current_mouse_cursor: CursorIcon,
     mouse_visible: bool,
     ime_inhibitor: ImeInhibitor,
@@ -186,7 +193,10 @@ impl Window {
 
         let scale_factor = window.scale_factor();
         log::info!("Window scale factor: {scale_factor}");
-        let is_x11 = matches!(window.window_handle().unwrap().as_raw(), RawWindowHandle::Xlib(_));
+        let is_x11 = matches!(
+            window.window_handle().unwrap().as_raw(),
+            RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
+        );
 
         Ok(Self {
             hold: options.terminal_options.hold,
@@ -198,6 +208,8 @@ impl Window {
             scale_factor,
             window,
             is_x11,
+            pending_map_focus: Cell::new(false),
+            x11_props_applied: Cell::new(is_x11),
             ime_inhibitor: Default::default(),
         })
     }
@@ -254,64 +266,11 @@ impl Window {
                 }
             },
 
-            // --- X11 (Xlib Backend) ---
+            // --- X11 (Xlib / XCB Backend) ---
             #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
-            RawWindowHandle::Xlib(h) => {
-                use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
-
-                let RawDisplayHandle::Xlib(_display_h) =
-                    event_loop.display_handle().unwrap().as_raw()
-                else {
-                    unreachable!()
-                };
-
-                let (conn, _) = x11rb::connect(None)?;
-                use x11rb::connection::Connection;
-
-                let window_id = h.window as u32;
-                let reply = conn.intern_atom(false, b"_NET_WM_DESKTOP").unwrap().reply()?;
-
-                conn.change_property(
-                    PropMode::REPLACE,
-                    window_id,
-                    reply.atom,
-                    AtomEnum::CARDINAL,
-                    32,
-                    1,
-                    &0xFFFFFFFFu32.to_ne_bytes(),
-                )?;
-                conn.get_input_focus()?.reply()?; // force a server round-trip otherwise handle gets dropped too early
-                conn.flush()?;
-            },
-
-            // --- X11 (XCB Backend) ---
-            #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
-            RawWindowHandle::Xcb(h) => {
-                use x11rb::connection::Connection;
-                use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
-
-                let RawDisplayHandle::Xcb(_display_h) =
-                    event_loop.display_handle().unwrap().as_raw()
-                else {
-                    unreachable!()
-                };
-
-                let (conn, _) = x11rb::connect(None)?;
-
-                let window_id = h.window.get();
-                let reply = conn.intern_atom(false, b"_NET_WM_DESKTOP").unwrap().reply()?;
-
-                conn.change_property(
-                    PropMode::REPLACE,
-                    window_id,
-                    reply.atom,
-                    AtomEnum::CARDINAL,
-                    32,
-                    1,
-                    &0xFFFFFFFFu32.to_ne_bytes(),
-                )?;
-                conn.get_input_focus()?.reply()?; // force a server round-trip otherwise handle gets dropped too early
-                conn.flush()?;
+            RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_) => {
+                let _ = event_loop.display_handle();
+                Self::init_x11_properties(window_handle)?;
             },
 
             // --- Wayland ---
@@ -332,55 +291,111 @@ impl Window {
     }
 
     #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
-    fn apply_sticky_x11(
+    fn x11_window_id(raw_window: RawWindowHandle) -> Option<u32> {
+        match raw_window {
+            RawWindowHandle::Xlib(h) => Some(h.window as u32),
+            RawWindowHandle::Xcb(h) => Some(h.window.get()),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
+    fn init_x11_properties(
         raw_window: RawWindowHandle,
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
+
+        let Some(window_id) = Self::x11_window_id(raw_window) else {
+            return Ok(());
+        };
+
+        let (conn, _) = x11rb::connect(None)?;
+        let net_wm_desktop = conn.intern_atom(false, b"_NET_WM_DESKTOP")?.reply()?.atom;
+        let net_wm_state = conn.intern_atom(false, b"_NET_WM_STATE")?.reply()?.atom;
+        let net_wm_state_above = conn.intern_atom(false, b"_NET_WM_STATE_ABOVE")?.reply()?.atom;
+        let net_wm_state_sticky = conn.intern_atom(false, b"_NET_WM_STATE_STICKY")?.reply()?.atom;
+
+        conn.change_property(
+            PropMode::REPLACE,
+            window_id,
+            net_wm_desktop,
+            AtomEnum::CARDINAL,
+            32,
+            1,
+            &0xFFFFFFFFu32.to_ne_bytes(),
+        )?;
+
+        // Set initial _NET_WM_STATE property while unmapped (Withdrawn); per EWMH, ClientMessages
+        // sent before mapping are ignored by WMs like Mutter/Muffin.
+        let mut states = Vec::with_capacity(8);
+        states.extend_from_slice(&net_wm_state_above.to_ne_bytes());
+        states.extend_from_slice(&net_wm_state_sticky.to_ne_bytes());
+        conn.change_property(
+            PropMode::REPLACE,
+            window_id,
+            net_wm_state,
+            AtomEnum::ATOM,
+            32,
+            2,
+            &states,
+        )?;
+
+        conn.get_input_focus()?.reply()?; // force a server round-trip otherwise handle gets dropped too early
+        conn.flush()?;
+        Ok(())
+    }
+
+    #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
+    fn apply_window_state_x11(
+        raw_window: RawWindowHandle,
+        request_focus: bool,
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::{
             ClientMessageData, ClientMessageEvent, ConnectionExt, EventMask,
         };
 
-        let window_id = match raw_window {
-            RawWindowHandle::Xlib(h) => h.window as u32,
-            RawWindowHandle::Xcb(h) => h.window.get(),
-            _ => return Ok(()),
+        let Some(window_id) = Self::x11_window_id(raw_window) else {
+            return Ok(());
         };
 
         let (conn, screen_num) = x11rb::connect(None)?;
         let setup = conn.setup();
         let root = setup.roots[screen_num].root;
 
-        // 1. Intern all necessary Atoms
         let net_wm_state = conn.intern_atom(false, b"_NET_WM_STATE")?.reply()?.atom;
+        let net_wm_state_above = conn.intern_atom(false, b"_NET_WM_STATE_ABOVE")?.reply()?.atom;
         let net_wm_state_sticky = conn.intern_atom(false, b"_NET_WM_STATE_STICKY")?.reply()?.atom;
 
-        // This asks the WM to actively toggle the 'sticky' state.
-        // data.l[0] = 1 (Action: _NET_WM_STATE_ADD)
-        // data.l[1] = The atom we want to add
-        // data.l[3] = 1 (Source Indication: Application)
-        let data = ClientMessageData::from([
-            1, // _NET_WM_STATE_ADD
-            net_wm_state_sticky,
-            0, // Second property (unused)
-            1, // Source: Normal Application
-            0, // Unused
-        ]);
+        let event_mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
 
-        let event = ClientMessageEvent {
-            response_type: 33, // ClientMessage
+        // The creation-time window level is requested before the window is mapped, which some WMs
+        // ignore, and unmapping clears `_NET_WM_STATE`. Re-add above/sticky once mapped.
+        // l[0] = 1 (_NET_WM_STATE_ADD), l[1]/l[2] = states, l[3] = 1 (application source).
+        let state_event = ClientMessageEvent {
+            response_type: 33,
             format: 32,
             sequence: 0,
             window: window_id,
             type_: net_wm_state,
-            data,
+            data: ClientMessageData::from([1, net_wm_state_above, net_wm_state_sticky, 1, 0]),
         };
+        conn.send_event(false, root, event_mask, state_event)?;
 
-        conn.send_event(
-            false,
-            root, // Must be sent to the Root window
-            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-            event,
-        )?;
+        if request_focus {
+            let net_active_window = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW")?.reply()?.atom;
+            // l[0] = 1 (application source), l[1] = CurrentTime.
+            let focus_event = ClientMessageEvent {
+                response_type: 33,
+                format: 32,
+                sequence: 0,
+                window: window_id,
+                type_: net_active_window,
+                data: ClientMessageData::from([1, x11rb::CURRENT_TIME, 0, 0, 0]),
+            };
+            conn.send_event(false, root, event_mask, focus_event)?;
+        }
 
         // Force a round-trip to ensure the server processes these before we drop 'conn'
         conn.get_input_focus()?.reply()?;
@@ -418,6 +433,10 @@ impl Window {
     #[inline]
     pub fn set_visible(&self, visibility: bool) {
         if !visibility {
+            self.pending_map_focus.set(false);
+            if self.is_x11 {
+                self.x11_props_applied.set(false);
+            }
             self.window.set_visible(false);
 
             #[cfg(target_os = "macos")]
@@ -449,6 +468,16 @@ impl Window {
             app.activateIgnoringOtherApps(true);
         }
 
+        #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
+        if self.is_x11 && self.window.is_visible() != Some(true) {
+            use cba::bait::ResultExt;
+
+            self.pending_map_focus.set(true);
+            if !self.x11_props_applied.replace(true) {
+                Self::init_x11_properties(self.raw_window_handle())._elog();
+            }
+        }
+
         self.window.set_visible(true);
 
         #[cfg(target_os = "macos")]
@@ -457,20 +486,12 @@ impl Window {
             ns_window.orderFrontRegardless();
         }
 
-        self.window.focus_window();
+        self.focus();
 
         // Ordering front and focusing bring the panel above any open system prompt, so sync the
         // window level afterwards.
         #[cfg(target_os = "macos")]
         self.sync_window_level(true);
-        #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
-        {
-            use cba::bait::ResultExt;
-
-            let window_handle =
-                self.window.window_handle().expect("Failed to get window handle").as_raw();
-            Window::apply_sticky_x11(window_handle)._elog();
-        }
     }
 
     /// Set the window title.
@@ -480,10 +501,42 @@ impl Window {
         self.window.set_title(&self.title);
     }
 
-    #[cfg_attr(any(not(feature = "x11"), target_os = "macos", windows), allow(dead_code))]
+    /// Raise and focus the window, reapplying X11 state the WM may drop before mapping.
     #[inline]
     pub fn focus(&self) {
+        #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
+        if self.is_x11 {
+            use cba::bait::ResultExt;
+
+            // winit-x11 gates `focus_window()` behind `visibility == Visibility::Yes`, which is
+            // not set yet immediately after `set_visible(true)` or during `Occluded(false)`
+            // (emitted before winit updates its visibility flag). Only send `_NET_ACTIVE_WINDOW`
+            // directly while winit still considers the window not yet visible.
+            let needs_direct_focus = self.window.is_visible() != Some(true);
+            Self::apply_window_state_x11(self.raw_window_handle(), needs_direct_focus)._elog();
+            if !needs_direct_focus {
+                self.window.focus_window();
+            }
+            return;
+        }
+
         self.window.focus_window();
+    }
+
+    #[inline]
+    pub fn has_pending_map_focus(&self) -> bool {
+        self.pending_map_focus.get()
+    }
+
+    #[inline]
+    pub fn clear_pending_map_focus(&self) {
+        self.pending_map_focus.set(false);
+    }
+
+    #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
+    #[inline]
+    pub fn take_pending_map_focus(&self) -> bool {
+        self.pending_map_focus.replace(false)
     }
 
     /// Synchronize the macOS window level and z-order with focus state and any overlapping system

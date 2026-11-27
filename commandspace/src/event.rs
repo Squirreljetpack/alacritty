@@ -2228,8 +2228,9 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                         if is_focused {
                             // Reset the urgency hint when gaining focus.
                             self.ctx.window().set_urgent(false);
+                            self.ctx.window().clear_pending_map_focus();
                             self.ctx.display.focus.on_focus_gained(self.ctx.display.visible);
-                        } else {
+                        } else if !self.ctx.window().has_pending_map_focus() {
                             let should_auto_hide = self.ctx.display.focus.on_focus_lost(
                                 Instant::now(),
                                 self.ctx.display.visible,
@@ -2254,9 +2255,14 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     },
                     WindowEvent::Occluded(occluded) => {
                         *self.ctx.occluded = occluded;
-                        // X11 windows can spawn unfocused. But they emit an occluded: false event we can listen on.
+                        // X11 windows can map below other always-on-top windows or unfocused until
+                        // the WM finishes mapping them; raise and focus once on the map's
+                        // `Occluded(false)`.
                         #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
-                        if !occluded && self.ctx.display.visible {
+                        if !occluded
+                            && self.ctx.display.visible
+                            && self.ctx.display.window.take_pending_map_focus()
+                        {
                             self.ctx.display.window.focus();
                         }
                     },
