@@ -26,6 +26,12 @@ pub use crate::config::LOG_TARGET_CONFIG;
 /// Logging target for winit events.
 pub const LOG_TARGET_WINIT: &str = "commandspace_winit_event";
 
+/// Logging target for records written only to the log file.
+///
+/// Records using this target are never echoed to stdout or posted to the in-app message bar.
+/// Use it for noisy, low-value diagnostics that still need to be available for debugging.
+pub const LOG_TARGET_FILE_ONLY: &str = "commandspace_file_only";
+
 /// Name for the environment variable containing extra logging targets.
 ///
 /// The targets are semicolon separated.
@@ -45,6 +51,7 @@ fn extra_log_targets() -> &'static [String] {
 const ALLOWED_TARGETS: &[&str] = &[
     LOG_TARGET_CONFIG,
     LOG_TARGET_WINIT,
+    LOG_TARGET_FILE_ONLY,
     "alacritty_terminal",
     env!("CARGO_PKG_NAME"),
     "crossfont",
@@ -136,18 +143,23 @@ impl log::Log for Logger {
 
         // Create log message for the given `record` and `target`.
         let message = create_log_message(record, target, self.start);
+        let file_only = record.target() == LOG_TARGET_FILE_ONLY;
 
         if let Ok(mut logfile) = self.logfile.lock() {
             // Write to logfile.
             let _ = logfile.write_all(message.as_ref());
 
             // Log relevant entries to message bar.
-            self.message_bar_log(record, &logfile.path.to_string_lossy());
+            if !file_only {
+                self.message_bar_log(record, &logfile.path.to_string_lossy());
+            }
         }
 
         // Write to stdout.
-        if let Ok(mut stdout) = self.stdout.lock() {
-            let _ = stdout.write_all(message.as_ref());
+        if !file_only {
+            if let Ok(mut stdout) = self.stdout.lock() {
+                let _ = stdout.write_all(message.as_ref());
+            }
         }
     }
 

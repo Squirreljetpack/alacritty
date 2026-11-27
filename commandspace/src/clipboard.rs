@@ -3,6 +3,8 @@ use winit::raw_window_handle::RawDisplayHandle;
 
 use alacritty_terminal::term::ClipboardType;
 
+use crate::logging::LOG_TARGET_FILE_ONLY;
+
 #[cfg(any(feature = "x11", target_os = "macos", windows))]
 use copypasta::ClipboardContext;
 use copypasta::ClipboardProvider;
@@ -63,7 +65,7 @@ impl Clipboard {
         };
 
         clipboard.set_contents(text.into()).unwrap_or_else(|err| {
-            warn!("Unable to store text in clipboard: {err}");
+            warn!(target: LOG_TARGET_FILE_ONLY, "Unable to store text in clipboard: {err}");
         });
     }
 
