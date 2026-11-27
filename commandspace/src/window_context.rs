@@ -261,6 +261,7 @@ impl WindowContext {
     /// Toggle visibility/focus according to tracked + OS state and recent focus loss.
     /// Returns `true` if the window was shown.
     pub fn toggle(&mut self, lost_focus_ignore_duration: Duration) -> bool {
+        self.display.window.log_macos_state("toggle");
         let snapshot = self.window_snapshot();
         let decision = focus::decide_toggle(
             snapshot,
@@ -268,8 +269,6 @@ impl WindowContext {
             lost_focus_ignore_duration,
             Instant::now(),
         );
-
-        log::debug!("Toggle decision: snapshot={snapshot:?}, decision={decision:?}");
 
         match decision {
             ToggleDecision::Show => {
@@ -582,6 +581,19 @@ impl WindowContext {
             || window_config.resize_increments != self.config.window.resize_increments
         {
             self.display.pending_update.dirty = true;
+        }
+
+        let old_transparent = old_config.window_opacity() < 1. || window_config.radius > 0;
+        let new_transparent = self.config.window_opacity() < 1. || self.config.window.radius > 0;
+        if old_transparent != new_transparent {
+            self.display.window.set_transparent(new_transparent);
+        }
+        if window_config.blur != self.config.window.blur {
+            self.display.window.set_blur(self.config.window.blur);
+        }
+        #[cfg(target_os = "macos")]
+        if window_config.option_as_alt() != self.config.window.option_as_alt() {
+            self.display.window.set_option_as_alt(self.config.window.option_as_alt());
         }
 
         self.sync_tab_bar_visibility();

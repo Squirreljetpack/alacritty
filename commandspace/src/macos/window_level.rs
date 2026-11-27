@@ -23,18 +23,31 @@ pub fn sync(window: &NSWindow, focused: bool) {
 
     if our_wid > 0 {
         if let Some(prompt) = find_overlapping_prompt(our_wid, base_level) {
-            let level_changed = window.level() != prompt.layer;
+            let prev_level = window.level();
+            let level_changed = prev_level != prompt.layer;
             if level_changed {
                 window.setLevel(prompt.layer);
             }
             if level_changed || prompt.behind_panel {
+                log::trace!(
+                    "[macos_win] window_level::sync yield: wid={our_wid} focused={focused} \
+                     prev_level={prev_level} prompt_wid={} prompt_layer={} behind_panel={}",
+                    prompt.window_id,
+                    prompt.layer,
+                    prompt.behind_panel,
+                );
                 window.orderWindow_relativeTo(NSWindowOrderingMode::Below, prompt.window_id);
             }
             return;
         }
     }
 
-    if window.level() != base_level {
+    let prev_level = window.level();
+    if prev_level != base_level {
+        log::trace!(
+            "[macos_win] window_level::sync restore: wid={our_wid} focused={focused} \
+             prev_level={prev_level} base_level={base_level}",
+        );
         window.setLevel(base_level);
         if focused {
             window.orderFrontRegardless();
@@ -57,7 +70,7 @@ struct PromptCandidate {
     bounds: CGRect,
 }
 
-fn rect_from_dict(dict: &CFDictionary) -> Option<CGRect> {
+pub(super) fn rect_from_dict(dict: &CFDictionary) -> Option<CGRect> {
     let mut rect = CGRect::default();
     let ok = unsafe { CGRectMakeWithDictionaryRepresentation(Some(dict), &mut rect) };
     (ok && rect.size.width > 0.0 && rect.size.height > 0.0).then_some(rect)
@@ -70,7 +83,10 @@ fn rects_intersect(a: CGRect, b: CGRect) -> bool {
         && a.origin.y + a.size.height > b.origin.y
 }
 
-fn cf_dict_get<'a, T: ConcreteType>(dict: &'a CFDictionary, key: &CFString) -> Option<&'a T> {
+pub(super) fn cf_dict_get<'a, T: ConcreteType>(
+    dict: &'a CFDictionary,
+    key: &CFString,
+) -> Option<&'a T> {
     let ptr = unsafe { dict.value((key as *const CFString).cast()) };
     let cf_type = unsafe { ptr.cast::<CFType>().as_ref() }?;
     cf_type.downcast_ref::<T>()

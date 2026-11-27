@@ -37,7 +37,6 @@ pub struct Glyph {
     pub uv_left: f32,
     pub uv_width: f32,
     pub uv_height: f32,
-    pub advance: i16,
 }
 
 /// Whether `zerowidth` turns its cell into a cluster that must be shaped as a whole.

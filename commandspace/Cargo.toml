@@ -53,12 +53,10 @@
   parking_lot             = "0.12.0"
   serde                   = { version = "1", features = [ "derive" ] }
   serde_json              = "1"
-  serde_yaml              = "0.9.25"
   smallvec                = "1.15.1"
   tempfile                = "3.12.0"
   thiserror               = "2.0.18"
   toml.workspace          = true
-  toml_edit.workspace     = true
   unicode-width.workspace = true
   winit                   = { version = "=0.31.0-beta.2", default-features = false, features = [ "serde" ] }
   x11rb                   = { version = "0.13.2", optional = true }
@@ -70,9 +68,6 @@
 
 [dev-dependencies]
   clap_complete = "4.2.3"
-
-[target.'cfg(not(windows))'.dependencies]
-  xdg = "3.0.0"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
   dirs = "6.0.0"
@@ -86,8 +81,8 @@
   objc2                    = "0.6.1"
   objc2-core-foundation    = { version = "0.3", default-features = false, features = [ "std", "CFCGTypes", "CFRunLoop", "CFArray", "CFDictionary", "CFNumber", "CFString" ] }
   objc2-core-graphics      = { version = "0.3", default-features = false, features = [ "std", "CGGeometry", "CGWindow", "objc2" ] }
-  objc2-foundation         = { version = "0.3", default-features = false, features = [ "std", "NSString", "NSLocale", "NSUserDefaults", "NSData" ] }
-  objc2-app-kit            = { version = "0.3", default-features = false, features = [ "libc", "std", "NSAlert", "NSApplication", "NSColorSpace", "NSGraphics", "NSImage", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace" ] }
+  objc2-foundation         = { version = "0.3", default-features = false, features = [ "std", "NSArray", "NSData", "NSDistributedNotificationCenter", "NSLocale", "NSNotification", "NSString", "NSUserDefaults" ] }
+  objc2-app-kit            = { version = "0.3", default-features = false, features = [ "libc", "std", "NSAlert", "NSApplication", "NSColorSpace", "NSGraphics", "NSImage", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "NSWorkspace" ] }
   objc2-service-management = { version = "0.3.2", features = [ "SMAppService" ] }
   # global-hotkey         = "0.7.0"
 

@@ -138,6 +138,8 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     let window_event_loop = EventLoop::new()?;
     #[cfg(target_os = "macos")]
     macos::set_app_icon();
+    #[cfg(target_os = "macos")]
+    macos::panel::install_space_observers();
     let (tx, rx) = std::sync::mpsc::channel();
     let proxy = EventLoopProxy::new(tx, window_event_loop.create_proxy());
 

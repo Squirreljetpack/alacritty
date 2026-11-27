@@ -641,24 +641,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "clipboard-watcher"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "525d5df7bef8330fa651b6422ddd2220a9c8b42045078f532989442c384f060e"
-dependencies = [
- "clipboard-win",
- "futures",
- "image",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "percent-encoding",
- "thiserror 2.0.21",
- "x11rb",
-]
-
-[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -739,13 +721,11 @@ dependencies = [
  "png 0.17.16",
  "serde",
  "serde_json",
- "serde_yaml",
  "smallvec",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
- "toml_edit 0.23.10+spec-1.0.0",
  "tray-icon",
  "unicode-width",
  "which",
@@ -753,7 +733,6 @@ dependencies = [
  "winit",
  "winreg 0.55.0",
  "x11rb",
- "xdg",
 ]
 
 [[package]]
@@ -2150,8 +2129,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -2679,12 +2656,7 @@ dependencies = [
 name = "mm-clipboard-db"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-stream",
- "clap",
- "cli_boilerplate_automation",
- "clipboard-watcher 0.2.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "env_logger",
  "futures",
  "hex",
  "jiff",
@@ -2695,7 +2667,6 @@ dependencies = [
  "strum 0.27.2",
  "strum_macros 0.27.2",
  "thiserror 2.0.21",
- "tokio",
  "uuid",
 ]
 
@@ -2707,11 +2678,10 @@ dependencies = [
  "arboard",
  "clap",
  "cli_boilerplate_automation",
- "clipboard-watcher 0.2.1",
+ "clipboard-watcher",
  "env_logger",
  "futures",
  "image",
- "indexmap",
  "jiff",
  "log",
  "mm-clipboard-config",
@@ -2722,8 +2692,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
- "strum 0.27.2",
- "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "toml 0.9.12+spec-1.1.0",
@@ -2736,14 +2704,12 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "hex",
- "jiff",
  "log",
  "mm-clipboard-config",
  "mm-clipboard-db",
  "ring",
  "serde",
  "serde_json",
- "sha2",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
@@ -4055,19 +4021,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_yaml"
-version = "0.9.34+deprecated"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a8b1a1a2ebf674015cc02edccce75287f1a0130d394307b36743c2f5d504b47"
-dependencies = [
- "indexmap",
- "itoa",
- "ryu",
- "serde",
- "unsafe-libyaml",
-]
-
-[[package]]
 name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4866,19 +4819,6 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
-version = "0.23.10+spec-1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84c8b9f757e028cee9fa244aea147aab2a9ec09d5325a9b01e0a49730c2b5269"
-dependencies = [
- "indexmap",
- "toml_datetime 0.7.5+spec-1.1.0",
- "toml_parser",
- "toml_writer",
- "winnow 0.7.15",
-]
-
-[[package]]
-name = "toml_edit"
 version = "0.25.21+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
@@ -5001,12 +4941,6 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
-
-[[package]]
-name = "unsafe-libyaml"
-version = "0.2.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "untrusted"
@@ -5960,9 +5894,6 @@ name = "winnow"
 version = "0.7.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
-dependencies = [
- "memchr",
-]
 
 [[package]]
 name = "winnow"
@@ -6072,12 +6003,6 @@ name = "xcursor"
 version = "0.3.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23"
-
-[[package]]
-name = "xdg"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fb433233f2df9344722454bc7e96465c9d03bff9d77c248f9e7523fe79585b5"
 
 [[package]]
 name = "xkbcommon-dl"
@@ -6294,7 +6219,7 @@ version = "0.2.0"
 
 [[patch.unused]]
 name = "matchmaker-minus"
-version = "5.7.204"
+version = "5.7.205"
 
 [[patch.unused]]
 name = "matchmaker-mlua-bindings"

@@ -2219,27 +2219,43 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     },
                     WindowEvent::Focused(is_focused) => {
                         self.ctx.terminal.is_focused = is_focused;
+                        let was_visible = self.ctx.display.visible;
+                        let pending_map_focus = self.ctx.window().has_pending_map_focus();
 
                         // When the unfocused hollow is used we must redraw on focus change.
                         if self.ctx.config.cursor.unfocused_hollow {
                             *self.ctx.dirty = true;
                         }
 
+                        let mut should_auto_hide = false;
                         if is_focused {
                             // Reset the urgency hint when gaining focus.
                             self.ctx.window().set_urgent(false);
                             self.ctx.window().clear_pending_map_focus();
-                            self.ctx.display.focus.on_focus_gained(self.ctx.display.visible);
-                        } else if !self.ctx.window().has_pending_map_focus() {
-                            let should_auto_hide = self.ctx.display.focus.on_focus_lost(
+                            self.ctx.display.focus.on_focus_gained(was_visible);
+                        } else if !pending_map_focus {
+                            should_auto_hide = self.ctx.display.focus.on_focus_lost(
                                 Instant::now(),
-                                self.ctx.display.visible,
+                                was_visible,
                                 self.ctx.config.window.hide_on_focus_lost,
                             );
                             if should_auto_hide {
                                 self.ctx.display.hide();
                             }
                         }
+
+                        log::trace!(
+                            "WindowEvent::Focused({is_focused}): was_visible={was_visible} \
+                             now_visible={} pending_map_focus={pending_map_focus} \
+                             hide_on_focus_lost={} auto_hid={should_auto_hide}",
+                            self.ctx.display.visible,
+                            self.ctx.config.window.hide_on_focus_lost,
+                        );
+                        self.ctx.display.window.log_macos_state(if is_focused {
+                            "event:Focused(true)"
+                        } else {
+                            "event:Focused(false)"
+                        });
 
                         if self.ctx.display.visible {
                             self.ctx.window().sync_window_level(is_focused);
@@ -2255,6 +2271,15 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     },
                     WindowEvent::Occluded(occluded) => {
                         *self.ctx.occluded = occluded;
+                        log::trace!(
+                            "WindowEvent::Occluded({occluded}): tracked_visible={}",
+                            self.ctx.display.visible,
+                        );
+                        self.ctx.display.window.log_macos_state(if occluded {
+                            "event:Occluded(true)"
+                        } else {
+                            "event:Occluded(false)"
+                        });
                         // X11 windows can map below other always-on-top windows or unfocused until
                         // the WM finishes mapping them; raise and focus once on the map's
                         // `Occluded(false)`.

@@ -119,7 +119,7 @@ pub fn decide_toggle(
 ) -> ToggleDecision {
     let recent = focus.take_recent_focus_loss(now, ignore_duration);
 
-    if snapshot.effectively_visible() {
+    let decision = if snapshot.effectively_visible() {
         // Dismiss a visible focused window, or one that only just lost focus to this hotkey.
         if snapshot.effectively_focused() || recent.within_ignore_window {
             ToggleDecision::Hide
@@ -131,7 +131,10 @@ pub fn decide_toggle(
         ToggleDecision::Hide
     } else {
         ToggleDecision::Show
-    }
+    };
+
+    log::debug!("Toggle decision: snapshot={snapshot:?}, recent={recent:?}, decision={decision:?}");
+    decision
 }
 
 /// Decide whether `GlobalWindowAction::Reinitialize` should also show/focus the window.

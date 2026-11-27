@@ -18,8 +18,7 @@
   incremental = false
 
 [workspace.dependencies]
-  toml      = "0.9.2"
-  toml_edit = "0.23.1"
+  toml = "0.9.2"
   #
   bitflags       = "2.11.0"
   crossfont      = "0.9.0"

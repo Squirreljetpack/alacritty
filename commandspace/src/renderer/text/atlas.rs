@@ -218,7 +218,6 @@ impl Atlas {
             uv_left,
             uv_width,
             uv_height,
-            advance: glyph.advance.0 as i16,
         }
     }
 
@@ -282,7 +281,6 @@ impl Atlas {
                 uv_left: 0.,
                 uv_width: 0.,
                 uv_height: 0.,
-                advance: 0,
             },
         }
     }

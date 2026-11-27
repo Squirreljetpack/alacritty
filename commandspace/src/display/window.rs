@@ -25,7 +25,7 @@ use winit::window::{
 #[cfg(target_os = "macos")]
 use {
     objc2::{MainThreadMarker, rc::Retained},
-    objc2_app_kit::{NSApplication, NSColorSpace, NSStatusWindowLevel, NSView, NSWindow},
+    objc2_app_kit::{NSColorSpace, NSView, NSWindow},
     winit::platform::macos::{OptionAsAlt, WindowAttributesMacOS, WindowExtMacOS},
 };
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -225,25 +225,8 @@ impl Window {
             // --- macOS (AppKit) ---
             #[cfg(target_os = "macos")]
             RawWindowHandle::AppKit(_) => {
-                use objc2_app_kit::NSWindowCollectionBehavior;
-
                 let ns_window = appkit_window(window).expect("NSView has no window");
-
-                let behavior = NSWindowCollectionBehavior::CanJoinAllSpaces
-                    | NSWindowCollectionBehavior::Stationary
-                    | NSWindowCollectionBehavior::FullScreenAuxiliary
-                    | NSWindowCollectionBehavior::IgnoresCycle;
-
-                ns_window.setCollectionBehavior(behavior);
-                // Disable AppKit window shadow on transparent/rounded window to avoid
-                // the rectangular outline that misaligns with custom shader corners.
-                ns_window.setHasShadow(false);
-                ns_window.setLevel(NSStatusWindowLevel);
-                // CommandSpace orders the window out itself, so keep it out of the app's
-                // hide set and disable NSPanel's automatic hide-on-deactivate behavior: otherwise
-                // losing focus orders out the panel behind our back and breaks subsequent raises.
-                ns_window.setCanHide(false);
-                ns_window.setHidesOnDeactivate(false);
+                crate::macos::panel::configure(&ns_window);
             },
 
             // --- Windows (Win32) ---
@@ -432,40 +415,23 @@ impl Window {
 
     #[inline]
     pub fn set_visible(&self, visibility: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(ns_window) = appkit_window(&*self.window) {
+            if visibility {
+                crate::macos::panel::show(&ns_window);
+            } else {
+                crate::macos::panel::hide(&ns_window);
+            }
+            return;
+        }
+
         if !visibility {
             self.pending_map_focus.set(false);
             if self.is_x11 {
                 self.x11_props_applied.set(false);
             }
             self.window.set_visible(false);
-
-            #[cfg(target_os = "macos")]
-            {
-                let mtm =
-                    MainThreadMarker::new().expect("set_visible must be called on main thread");
-                let app = NSApplication::sharedApplication(mtm);
-                // Hiding the application hands activation back to the previously frontmost app;
-                // only do so while active so an out-of-band hide cannot disturb another app.
-                if app.isActive() {
-                    app.hide(None);
-                }
-            }
             return;
-        }
-
-        // AppKit ignores window ordering inside a hidden application, and the hide set cannot
-        // restore the window either because it is ordered out before the app is hidden. Lift and
-        // activate the application first so the ordering below lands even when triggered globally.
-        #[cfg(target_os = "macos")]
-        {
-            let mtm = MainThreadMarker::new().expect("set_visible must be called on main thread");
-            let app = NSApplication::sharedApplication(mtm);
-            if app.isHidden() {
-                app.unhide(None);
-            }
-            // Cooperative `app.activate()` is ignored on macOS 14+ when another app is frontmost.
-            #[allow(deprecated)]
-            app.activateIgnoringOtherApps(true);
         }
 
         #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
@@ -479,19 +445,7 @@ impl Window {
         }
 
         self.window.set_visible(true);
-
-        #[cfg(target_os = "macos")]
-        if let Some(ns_window) = appkit_window(&*self.window) {
-            ns_window.makeKeyAndOrderFront(None);
-            ns_window.orderFrontRegardless();
-        }
-
         self.focus();
-
-        // Ordering front and focusing bring the panel above any open system prompt, so sync the
-        // window level afterwards.
-        #[cfg(target_os = "macos")]
-        self.sync_window_level(true);
     }
 
     /// Set the window title.
@@ -556,7 +510,22 @@ impl Window {
     }
     #[inline]
     pub fn is_visible(&self) -> Option<bool> {
+        #[cfg(target_os = "macos")]
+        if let Some(ns_window) = appkit_window(&*self.window) {
+            return Some(crate::macos::panel::is_visible(&ns_window));
+        }
         self.window.is_visible()
+    }
+
+    /// Emit a trace snapshot of macOS AppKit / CGWindowList state for this window.
+    #[inline]
+    pub fn log_macos_state(&self, tag: &str) {
+        #[cfg(target_os = "macos")]
+        if let Some(ns_window) = appkit_window(&*self.window) {
+            crate::macos::panel::log_state(tag, &ns_window);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = tag;
     }
 
     /// Get the window title.

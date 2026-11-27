@@ -1184,6 +1184,7 @@ impl Display {
         self.damage_tracker.debug = config.debug.highlight_damage;
         self.visual_bell.update_config(&config.bell);
         self.colors = List::from(&config.colors);
+        self.hint_state.update_alphabet(config.hints.alphabet());
     }
 
     /// Update the mouse/vi mode cursor hint highlighting.

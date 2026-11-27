@@ -9,6 +9,7 @@
 use std::env;
 use std::error::Error;
 use std::fs::{self, File};
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -307,8 +308,8 @@ fn window_geometry(display: &str, window: &str) -> Result<(i64, i64, u32, u32)> 
     Ok((x, y, width as u32, height as u32))
 }
 
+#[cfg(target_os = "linux")]
 fn pdeathsig(command: &mut Command) {
-    #[cfg(target_os = "linux")]
     unsafe {
         command.pre_exec(|| {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
@@ -318,6 +319,9 @@ fn pdeathsig(command: &mut Command) {
         });
     }
 }
+
+#[cfg(not(target_os = "linux"))]
+fn pdeathsig(_command: &mut Command) {}
 
 extern "C" fn on_signal(_: libc::c_int) {
     let commandspace = CS_PID.load(Ordering::SeqCst);

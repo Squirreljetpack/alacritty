@@ -5,6 +5,7 @@ use objc2_foundation::{NSData, NSDictionary, NSString, NSUserDefaults, ns_string
 
 pub mod autostart;
 pub mod locale;
+pub mod panel;
 pub mod proc;
 pub mod window_level;
 
