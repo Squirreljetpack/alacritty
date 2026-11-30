@@ -4,7 +4,7 @@ pub use crate::macos::autostart::{is_enabled, set_start_at_login};
 #[cfg(all(unix, not(target_os = "macos")))]
 mod unix_autostart {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     const DESKTOP_TEMPLATE: &str = include_str!("../../extra/linux/CommandSpace.desktop");
 
@@ -17,6 +17,23 @@ mod unix_autostart {
         autostart_file_path().is_some_and(|p| p.exists())
     }
 
+    /// Points every `Exec` key at the absolute binary path and drops `TryExec`.
+    ///
+    /// Session managers validate `TryExec` literally, so a quoted path there makes them
+    /// skip the entry; anyone reaching this point already has an absolute `Exec`.
+    fn desktop_entry(exe: &Path) -> String {
+        let exec = format!("Exec=\"{}\"", exe.to_string_lossy());
+        let mut entry = String::with_capacity(DESKTOP_TEMPLATE.len());
+        for line in DESKTOP_TEMPLATE.lines() {
+            if line.starts_with("TryExec=") {
+                continue;
+            }
+            entry.push_str(if line.starts_with("Exec=") { &exec } else { line });
+            entry.push('\n');
+        }
+        entry
+    }
+
     pub fn set_start_at_login(enable: bool) -> Result<(), String> {
         let path = autostart_file_path()
             .ok_or_else(|| "Failed to locate user config directory".to_string())?;
@@ -24,10 +41,7 @@ mod unix_autostart {
         if enable {
             let exe = std::env::current_exe()
                 .map_err(|e| format!("Failed to get executable path: {e}"))?;
-            let exe_str = format!("Exec=\"{}\"", exe.to_string_lossy());
-            let content = DESKTOP_TEMPLATE
-                .replace("Exec=commandspace", &exe_str)
-                .replace("TryExec=commandspace\n", "");
+            let content = desktop_entry(&exe);
 
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)
