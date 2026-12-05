@@ -7,6 +7,7 @@ pub mod color;
 pub mod configs;
 pub mod cursor;
 pub mod debug;
+pub mod env;
 pub mod font;
 pub mod hint;
 pub mod rgb;

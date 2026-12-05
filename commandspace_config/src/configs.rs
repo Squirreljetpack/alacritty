@@ -20,6 +20,7 @@ use super::bindings::{KeyBinding, MouseBinding};
 use super::color::Colors;
 use super::cursor::Cursor;
 use super::debug::Debug;
+use super::env::EnvScrapeConfig;
 use super::font::Font;
 use super::mouse::Mouse;
 use super::scrolling::Scrolling;
@@ -31,6 +32,9 @@ use super::window::{SwapCmd, WindowConfig};
 pub struct AlacrittyConfig {
     /// Extra environment variables.
     pub env: HashMap<String, String>,
+
+    /// Shell-scraped environment variables.
+    pub env_scrape: EnvScrapeConfig,
 
     /// How much scrolling history to keep.
     pub scrolling: Scrolling,
@@ -215,6 +219,7 @@ impl Default for Misc {
 #[serde(default)]
 pub struct AlacrittyConfigGeneral {
     pub env: HashMap<String, String>,
+    pub env_scrape: EnvScrapeConfig,
     pub scrolling: Scrolling,
     pub selection: Selection,
 

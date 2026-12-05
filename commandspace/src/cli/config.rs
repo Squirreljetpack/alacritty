@@ -71,6 +71,7 @@ pub fn specific_into_alacritty_config(
     let AlacrittyConfigSpecific { mouse, bell, hints, mut keyboard } = specific;
     let AlacrittyConfigGeneral {
         env,
+        env_scrape,
 
         window,
         colors,
@@ -91,6 +92,7 @@ pub fn specific_into_alacritty_config(
 
     AlacrittyConfig {
         env,
+        env_scrape,
         scrolling,
         cursor,
         selection,

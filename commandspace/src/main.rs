@@ -171,6 +171,26 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     let (config, general_cfg, mut cb_cfg, cb_sync_cfg) = cli::config::load(&mut options);
     let lost_focus_ignore_duration = general_cfg.misc.lost_focus_ignore_duration;
 
+    // Update the log level from config.
+    log::set_max_level(config.debug.log_level);
+
+    // Configure process environment before spawning any background threads so `env::set_var` is
+    // single-threaded and every child process inherits the resolved variables.
+    tty::setup_env();
+
+    let resolved_env = commandspace_config::env::resolve_env(&config.env, &config.env_scrape);
+    for (key, value) in &resolved_env {
+        unsafe { env::set_var(key, value) };
+    }
+
+    // Switch to home directory.
+    #[cfg(target_os = "macos")]
+    env::set_current_dir(home::home_dir().unwrap()).unwrap();
+
+    // Set macOS locale.
+    #[cfg(target_os = "macos")]
+    locale::set_locale_environment();
+
     // Create the data directory up front so the files written into it later (the clipboard database
     // and the usage stats) always have a parent to be written to.
     if let Err(err) = fs::create_dir_all(&general_cfg.data_dir) {
@@ -202,25 +222,6 @@ fn alacritty(mut options: Options) -> Result<(), Box<dyn Error>> {
     global_bindings.0.insert(general_cfg.bindings.1, toggle);
 
     _dbg!(&config.window);
-
-    // Update the log level from config.
-    log::set_max_level(config.debug.log_level);
-
-    // Set tty environment variables.
-    tty::setup_env();
-
-    // Set env vars from config.
-    for (key, value) in config.env.iter() {
-        unsafe { env::set_var(key, value) };
-    }
-
-    // Switch to home directory.
-    #[cfg(target_os = "macos")]
-    env::set_current_dir(home::home_dir().unwrap()).unwrap();
-
-    // Set macOS locale.
-    #[cfg(target_os = "macos")]
-    locale::set_locale_environment();
 
     #[cfg(target_os = "macos")]
     macos::disable_autofill();
