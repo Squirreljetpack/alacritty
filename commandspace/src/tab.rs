@@ -107,8 +107,12 @@ impl Tab {
         config: &AlacrittyConfig,
         size_info: &SizeInfo,
         proxy: EventLoopProxy,
+        shell_override: Option<crate::config::types::Program>,
     ) -> Result<PtySession, Box<dyn Error>> {
-        let pty_config = config.pty_config();
+        let mut pty_config = config.pty_config();
+        if let Some(program) = shell_override {
+            pty_config.shell = Some(program.into());
+        }
         let event_proxy = EventProxy::new(proxy, window_id, id);
 
         let terminal = Term::new(config.term_options(), size_info, event_proxy.clone());
@@ -155,8 +159,21 @@ impl Tab {
         proxy: EventLoopProxy,
         pinned: bool,
     ) -> Result<Self, Box<dyn Error>> {
+        Self::new_with_command(id, window_id, config, size_info, proxy, pinned, None)
+    }
+
+    /// Create a new tab running an optional command override instead of the default shell.
+    pub fn new_with_command(
+        id: TabId,
+        window_id: WindowId,
+        config: &AlacrittyConfig,
+        size_info: &SizeInfo,
+        proxy: EventLoopProxy,
+        pinned: bool,
+        shell_override: Option<crate::config::types::Program>,
+    ) -> Result<Self, Box<dyn Error>> {
         info!("Creating tab {id} (pinned: {pinned})");
-        let session = Self::spawn_session(id, window_id, config, size_info, proxy)?;
+        let session = Self::spawn_session(id, window_id, config, size_info, proxy, shell_override)?;
         let title = config.window.identity.title.clone();
 
         Ok(Self {
@@ -189,7 +206,7 @@ impl Tab {
         proxy: EventLoopProxy,
     ) -> Result<(), Box<dyn Error>> {
         self.shutdown();
-        let session = Self::spawn_session(self.id, window_id, config, size_info, proxy)?;
+        let session = Self::spawn_session(self.id, window_id, config, size_info, proxy, None)?;
 
         self.terminal = session.terminal;
         #[cfg(not(windows))]

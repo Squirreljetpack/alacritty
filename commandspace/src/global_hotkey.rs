@@ -153,6 +153,10 @@ impl GlobalAction {
                 let mut cmd = Command::new(cmd.command).with_args(cmd.args);
                 cmd.spawn_detached();
             },
+            GlobalAction::New(cmd) => {
+                event_proxy
+                    .send_event(Event::new(crate::event::EventType::GlobalNew(cmd), None))
+            },
         }
     }
 }

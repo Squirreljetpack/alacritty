@@ -31,6 +31,7 @@ pub enum GlobalWindowAction {
 pub enum GlobalAction {
     Window(GlobalWindowAction),
     Command(CommandAction),
+    New(CommandAction),
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]

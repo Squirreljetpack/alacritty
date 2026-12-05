@@ -52,7 +52,7 @@ use crate::cli::config::try_load_ui_config;
 use crate::cli::{Options as CliOptions, WindowOptions};
 use crate::clipboard::Clipboard;
 use crate::config::AlacrittyConfig;
-use crate::config::global_bindings::GlobalWindowAction;
+use crate::config::global_bindings::{CommandAction, GlobalWindowAction};
 use crate::config::hint::{HintAction, HintInternalAction};
 use crate::config::stats::Stats;
 use crate::daemon::spawn_daemon;
@@ -156,12 +156,14 @@ impl Processor {
     pub fn create_initial_window(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
+        shell_override: Option<crate::config::types::Program>,
     ) -> Result<(), Box<dyn Error>> {
         let window_context = WindowContext::initial(
             event_loop,
             self.proxy.clone(),
             self.config.clone(),
             WindowOptions::default(),
+            shell_override,
         )?;
 
         self.gl_config = Some(window_context.display.gl_context().config());
@@ -179,6 +181,7 @@ impl Processor {
     pub fn create_window(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
+        shell_override: Option<crate::config::types::Program>,
     ) -> Result<(), Box<dyn Error>> {
         let gl_config = self.gl_config.as_ref().unwrap();
 
@@ -187,6 +190,7 @@ impl Processor {
             event_loop,
             self.proxy.clone(),
             self.config.clone(),
+            shell_override,
         )?;
 
         let window_id = window_context.id();
@@ -338,7 +342,7 @@ impl ApplicationHandler for Processor {
         }
 
         if self.cli_options.show_on_start {
-            self.proxy.send_event(Event::new(EventType::CreateWindow, None));
+            self.proxy.send_event(Event::new(EventType::CreateWindow(None), None));
         }
 
         // We have to request a redraw here to have the icon actually show up.
@@ -444,11 +448,18 @@ impl ApplicationHandler for Processor {
                     }
                 },
                 // Create a new terminal window.
-                (EventType::CreateWindow, _) => {
+                (EventType::CreateWindow(shell_override), _) => {
                     // Show and focus if a window already exists.
                     if !self.windows.is_empty() {
                         if let Some(window_context) = self.windows.values_mut().next() {
                             window_context.show();
+                            if shell_override.is_some() {
+                                if let Err(err) =
+                                    window_context.create_tab_with_command(shell_override)
+                                {
+                                    log::error!("Could not open tab for global command: {err:?}");
+                                }
+                            }
                             let window_id = window_context.id();
                             crate::poll::schedule_all(&mut self.scheduler, window_id);
                         }
@@ -467,12 +478,17 @@ impl ApplicationHandler for Processor {
 
                     if self.gl_config.is_none() {
                         // Handle initial window creation
-                        if let Err(err) = self.create_initial_window(event_loop) {
-                            self.initial_window_error.set(Some(err));
-                            event_loop.exit();
+                        let is_tab_command = shell_override.is_some();
+                        if let Err(err) = self.create_initial_window(event_loop, shell_override) {
+                            if is_tab_command {
+                                log::error!("Could not open window for global command: {err:?}");
+                            } else {
+                                self.initial_window_error.set(Some(err));
+                                event_loop.exit();
+                            }
                         }
                         // window was closed but gl_context exists
-                    } else if let Err(err) = self.create_window(event_loop) {
+                    } else if let Err(err) = self.create_window(event_loop, shell_override) {
                         log::error!("Could not open window: {err:?}");
                     }
                 },
@@ -480,7 +496,7 @@ impl ApplicationHandler for Processor {
                 // The eventual goal is to have 1-window with tabs, so window-action should never have a window id.
                 (EventType::Global(action), _) => {
                     let Some((_id, window_context)) = self.windows.iter_mut().next() else {
-                        self.proxy.send_event(Event::new(EventType::CreateWindow, None));
+                        self.proxy.send_event(Event::new(EventType::CreateWindow(None), None));
                         return;
                     };
 
@@ -512,6 +528,27 @@ impl ApplicationHandler for Processor {
                         let window_id = window_context.id();
                         crate::poll::schedule_all(&mut self.scheduler, window_id);
                     }
+                },
+
+                (EventType::GlobalNew(cmd), _) => {
+                    let program = crate::config::types::Program::WithArgs {
+                        program: cmd.command.into(),
+                        args: cmd.args,
+                    };
+                    let Some((_id, window_context)) = self.windows.iter_mut().next() else {
+                        self.proxy.send_event(Event::new(
+                            EventType::CreateWindow(Some(program)),
+                            None,
+                        ));
+                        return;
+                    };
+
+                    window_context.show();
+                    if let Err(err) = window_context.create_tab_with_command(Some(program)) {
+                        log::error!("Could not open tab for global command: {err:?}");
+                    }
+                    let window_id = window_context.id();
+                    crate::poll::schedule_all(&mut self.scheduler, window_id);
                 },
 
                 (EventType::Terminal(TerminalEvent::Exit), None) => {
@@ -731,9 +768,10 @@ pub enum EventType {
     ConfigReload,
     Message(Message),
     Scroll(Scroll),
-    CreateWindow,
+    CreateWindow(Option<crate::config::types::Program>),
     CloseWindow,
     Global(GlobalWindowAction),
+    GlobalNew(CommandAction),
     BlinkCursor,
     BlinkCursorTimeout,
     SearchNext,
@@ -2149,9 +2187,10 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 EventType::Poll(poll) => self.run_poll(poll),
                 EventType::Message(_)
                 | EventType::ConfigReload
-                | EventType::CreateWindow
+                | EventType::CreateWindow(_)
                 | EventType::CloseWindow
                 | EventType::Global(_)
+                | EventType::GlobalNew(_)
                 | EventType::Frame
                 | EventType::Quit
                 | EventType::TabBarHide => (),

@@ -69,6 +69,7 @@ impl WindowContext {
         proxy: EventLoopProxy,
         config: Rc<AlacrittyConfig>,
         mut options: WindowOptions,
+        shell_override: Option<crate::config::types::Program>,
     ) -> Result<Self, Box<dyn Error>> {
         let raw_display_handle = event_loop.display_handle().unwrap().as_raw();
 
@@ -107,7 +108,7 @@ impl WindowContext {
 
         let display = Display::new(window, gl_context, &config)?;
 
-        Self::new(display, config, options, proxy)
+        Self::new(display, config, options, proxy, shell_override)
     }
 
     /// Create additional context with the graphics platform other windows are using.
@@ -116,6 +117,7 @@ impl WindowContext {
         event_loop: &dyn ActiveEventLoop,
         proxy: EventLoopProxy,
         config: Rc<AlacrittyConfig>,
+        shell_override: Option<crate::config::types::Program>,
     ) -> Result<Self, Box<dyn Error>> {
         use glutin::display::GetGlDisplay;
         let gl_display = gl_config.display();
@@ -139,7 +141,7 @@ impl WindowContext {
 
         let display = Display::new(window, gl_context, &config)?;
 
-        let window_context = Self::new(display, config, options, proxy)?;
+        let window_context = Self::new(display, config, options, proxy, shell_override)?;
 
         Ok(window_context)
     }
@@ -150,14 +152,16 @@ impl WindowContext {
         config: Rc<AlacrittyConfig>,
         _options: WindowOptions,
         proxy: EventLoopProxy,
+        shell_override: Option<crate::config::types::Program>,
     ) -> Result<Self, Box<dyn Error>> {
-        let initial_tab = Tab::new(
+        let initial_tab = Tab::new_with_command(
             0,
             display.window.id(),
             &config,
             &display.size_info,
             proxy.clone(),
             false, // Initial tab is ephemeral
+            shell_override,
         )?;
 
         Ok(WindowContext {
@@ -371,21 +375,30 @@ impl WindowContext {
 
     /// Create a new tab (pins current context, spawns new ephemeral tab on right).
     pub fn create_tab(&mut self) -> Result<(), Box<dyn Error>> {
-        if let Some(current) = self.tabs.get_mut(self.active_tab_index) {
-            current.pinned = true;
-        }
+        self.create_tab_with_command(None)
+    }
 
+    /// Create a new tab running an optional command override instead of the default shell.
+    pub fn create_tab_with_command(
+        &mut self,
+        shell_override: Option<crate::config::types::Program>,
+    ) -> Result<(), Box<dyn Error>> {
         let id = self.next_tab_id;
-        self.next_tab_id += 1;
 
-        let tab = Tab::new(
+        let tab = Tab::new_with_command(
             id,
             self.display.window.id(),
             &self.config,
             &self.display.size_info,
             self.proxy.clone(),
             false,
+            shell_override,
         )?;
+
+        if let Some(current) = self.tabs.get_mut(self.active_tab_index) {
+            current.pinned = true;
+        }
+        self.next_tab_id += 1;
 
         self.tabs.push(tab);
         self.active_tab_index = self.tabs.len() - 1;
