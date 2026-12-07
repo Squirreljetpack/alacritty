@@ -40,6 +40,21 @@ as the only output to STDOUT.
 
 Running this script depends on an installation of `perf`.
 
+## Generate Icons
+
+Rebuilds the icon derivatives from `extra/logo/commandspace.png`: the padded logo PNGs, the
+`.icns` of the macOS bundle, and the icons of the settings app (skipped when its checkout is
+missing). The source art carries a transparent border, so each derivative is cropped to the
+artwork and placed on the canvas at `--fill` of its side; the crop keeps the script idempotent.
+The 64px window and menu-bar icons are full-bleed crops of the same art and are not touched.
+
+```sh
+./generate-icons.py
+./generate-icons.py --fill 0.9 --settings-dir ~/gh/_fzs/commandspace-settings
+```
+
+Depends on Pillow.
+
 ## ANSI Color Tests
 
 We include a few scripts for testing the color of text inside a terminal. The

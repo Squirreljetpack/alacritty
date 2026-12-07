@@ -2661,7 +2661,6 @@ dependencies = [
  "sha2",
  "sqlx",
  "strum",
- "strum_macros",
  "thiserror 2.0.21",
  "uuid",
 ]
