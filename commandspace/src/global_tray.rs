@@ -47,12 +47,14 @@ pub fn tray() -> Result<(Tray, MenuIds), TrayError> {
 
     let (menu, ids) = menu()?;
 
-    let tray_icon = TrayIconBuilder::new()
+    let builder = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("commandspace")
-        .with_icon(icon)
-        .with_icon_as_template(true)
-        .build()?;
+        .with_tooltip("commandspace");
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.with_icon(icon);
+    let tray_icon = builder.build()?;
 
     Ok((tray_icon, ids))
 }
@@ -60,7 +62,7 @@ pub fn tray() -> Result<(Tray, MenuIds), TrayError> {
 pub fn set_handler(event_proxy: EventLoopProxy, ids: MenuIds) {
     log::trace!("Registering Menu Ids: {ids:?}.");
     let [toggle, settings, close, quit] = ids;
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
         log::trace!("Received Menu Event {}.", event.id().0);
         if event.id == toggle {
             event_proxy.send_event(Event::new(
@@ -80,7 +82,7 @@ pub fn set_handler(event_proxy: EventLoopProxy, ids: MenuIds) {
         } else if event.id == quit {
             event_proxy.send_event(Event::new(crate::event::EventType::Quit, None));
         }
-    }));
+    })));
 }
 
 pub fn init_tray(event_proxy: EventLoopProxy) -> Result<Tray, TrayError> {

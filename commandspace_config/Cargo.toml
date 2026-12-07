@@ -17,23 +17,23 @@
     keyboard-types.workspace = true
 
     log            = { version = "0.4", features = [ "std", "serde" ] }
-    gethostname    = "1.1.0"
+    gethostname    = "1"
     serde          = { version = "1", features = [ "derive" ] }
     toml.workspace = true
-    jiff           = "1.0.1"
+    jiff           = "1"
 
     matchmaker-partial        = { version = "0.*", path = "../../matchmaker/matchmaker-partial" }
     matchmaker-partial-macros = { version = "0.*", path = "../../matchmaker/matchmaker-partial-macros" }
 
     # paths
     cli_boilerplate_automation = { version = "0.*", features = [ "serde", "dirs" ] }
-    which                      = "8.0.0"
+    which                      = "8"
 
     # todo: get rid of these by moving winit stuff out
     unicode-width.workspace = true
     winit                   = { version = "=0.31.0-beta.2", default-features = false, features = [ "serde", "wayland", "x11", "wayland-dlopen" ] }
-    strum_macros            = "0.28.0"
-    strum                   = { version = "0.28.0", features = [ "strum_macros" ] }
+    strum_macros            = "0.28"
+    strum                   = { version = "0.28", features = [ "strum_macros" ] }
 
 [dependencies.mm-clipboard-config]
     path    = "../../mm_clipboard/config"

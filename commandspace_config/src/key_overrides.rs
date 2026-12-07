@@ -116,7 +116,7 @@ pub fn hotkey_mods_to_winit(mods: Modifiers) -> ModifiersState {
     if mods.contains(Modifiers::ALT) {
         state |= ModifiersState::ALT;
     }
-    if mods.contains(Modifiers::SUPER) || mods.contains(Modifiers::META) {
+    if mods.contains(Modifiers::META) {
         state |= ModifiersState::META;
     }
     state
